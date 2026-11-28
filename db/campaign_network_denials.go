@@ -43,7 +43,7 @@ func validDenialReason(value string) bool {
 }
 
 func validDenialTarget(value string) bool {
-	if value == "<invalid>" {
+	if value == "<invalid>" || value == "<not-examined>" || value == "<tunnel>" {
 		return true
 	}
 	if len(value) == 0 || len(value) > 262 || strings.ContainsAny(value, "\r\n\t") {
