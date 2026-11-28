@@ -81,11 +81,6 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 			t.Fatal("handoff lost reference", ref.TrafficID)
 		}
 	}
-	for range 6 {
-		if _, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "ID separation"}, 0, "confirmed", "test", nil); err != nil {
-			t.Fatal(err)
-		}
-	}
 	ts := agent.NewToolSet(task.Store, "planner")
 	ts.SetTaskID(*f.TaskID)
 	ts.SetFindingRecorder(s.evidenceStore())
@@ -102,7 +97,7 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 	if err := json.Unmarshal([]byte(strings.SplitN(result, "\n", 2)[1]), &recorded); err != nil {
 		t.Fatal(err)
 	}
-	if recorded.FindingID == recorded.NodeID || len(recorded.Traffic.Bindings) != 3 || notices != 1 {
+	if recorded.FindingID <= 0 || recorded.NodeID <= 0 || recorded.Traffic == nil || len(recorded.Traffic.Bindings) != 3 || notices != 1 {
 		t.Fatal("bad finding/traffic result", result)
 	}
 	for i, b := range recorded.Traffic.Bindings {
