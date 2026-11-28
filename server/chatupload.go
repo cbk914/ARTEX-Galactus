@@ -85,7 +85,8 @@ type chatAttachment struct {
 // (repeatable). Returns {attachments:[{name,path,size,abs}]}. Target dir mirrors the
 // agent CWD layout (the run directory is created like the agent creates it):
 //
-//	scope=task    → <workDir>/tasks/<id>/main/uploads/   (the main agent's run directory)
+//	scope=task    → <workDir>/tasks/<id>/main/uploads/   (ordinary mode)
+//	                isolated mode stages under private-task-uploads/tasks/<id>/<exploration>/uploads/
 //	scope=session → <workDir>/sessions/<id>/uploads/
 //	scope=staging → <workDir>/drafts/<id>/uploads/   (pre-task staging: the task has no ID yet;
 //	                files land here first and the frontend writes their abs paths into the task description)
@@ -127,6 +128,7 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	defer func() { <-s.uploadSlots }()
 	base := filepath.Join(s.m.dir, sub, id) // the directory uploads/ goes in
 	var taskID int64
+	var explorationID int64
 	if taskScoped {
 		t := s.m.ResolveTask(id)
 		if t == nil {
@@ -139,7 +141,10 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.engine.decInflight(id)
 		taskID, _ = strconv.ParseInt(t.ID, 10, 64)
-		base = agent.EnsureRunDir(s.m.dir, taskID, 0)
+		explorationID = t.ExpID
+		if s.taskSandboxes == nil {
+			base = agent.EnsureRunDir(s.m.dir, taskID, 0)
+		}
 	} else if sub == "sessions" {
 		base = agent.EnsureSessionDir(s.m.dir, id)
 	}
@@ -160,7 +165,9 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	// inside uploads cannot lead to a sibling campaign.
 	var root *os.Root
 	var err error
-	if taskScoped {
+	if taskScoped && s.taskSandboxes != nil {
+		root, err = openPrivateTaskUploadRoot(s.m.dir, taskID, explorationID, true)
+	} else if taskScoped {
 		root, err = openTaskRunRoot(s.m.dir, taskID)
 	} else {
 		root, err = os.OpenRoot(base)

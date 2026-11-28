@@ -13,7 +13,7 @@ import (
 
 func TestWorkspaceAllowlistCoversEveryRoute(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"tasks", "sessions", "drafts", "workspace", "traffic", "exec-home", "spill", "transcripts", "operator-evidence"} {
+	for _, name := range []string{"tasks", "sessions", "drafts", "workspace", "traffic", "exec-home", "spill", "transcripts", "operator-evidence", privateTaskUploadsDir} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -61,6 +61,7 @@ func TestWorkspaceAllowlistCoversEveryRoute(t *testing.T) {
 		payload              any
 	}{
 		{"list private", "GET", "/api/workspace/list?path=traffic", s.wsList, nil},
+		{"list private uploads", "GET", "/api/workspace/list?path=" + privateTaskUploadsDir, s.wsList, nil},
 		{"read private", "GET", "/api/workspace/read?path=traffic/secret.txt", s.wsRead, nil},
 		{"download private", "GET", "/api/workspace/download?path=traffic/secret.txt", s.wsDownload, nil},
 		{"write private", "POST", "/api/workspace/write", s.wsWrite, map[string]string{"path": "exec-home/cache", "content": "changed"}},

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -88,12 +89,24 @@ func TestSandboxChatAttachmentsRequireOriginalDigest(t *testing.T) {
 }
 
 func TestTaskChatRejectsLegacyAttachmentWithoutDigestInSandboxMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows private-directory ownership is fail-closed pending ACL verification")
+	}
 	dataDir := t.TempDir()
-	uploads := filepath.Join(dataDir, "tasks", "7", "main", "uploads")
-	if err := os.MkdirAll(uploads, 0o700); err != nil {
+	root, err := openPrivateTaskUploadRoot(dataDir, 7, 70, true)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(uploads, "report.txt"), []byte("original"), 0o600); err != nil {
+	defer root.Close()
+	file, err := root.OpenFile("uploads/report.txt", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.Write([]byte("original"))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	m := &Manager{dir: dataDir, tasks: map[string]*Task{"7": {ID: "7", ExpID: 70}}}

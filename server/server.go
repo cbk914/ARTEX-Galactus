@@ -4510,8 +4510,12 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "invalid task ID")
 			return
 		}
-		attachmentBaseDir = agent.EnsureRunDir(s.m.dir, taskID, 0)
-		attachmentRoot, err = openTaskRunRoot(s.m.dir, taskID)
+		if s.taskSandboxes != nil {
+			attachmentRoot, err = openPrivateTaskUploadRoot(s.m.dir, taskID, t.ExpID, false)
+		} else {
+			attachmentBaseDir = agent.EnsureRunDir(s.m.dir, taskID, 0)
+			attachmentRoot, err = openTaskRunRoot(s.m.dir, taskID)
+		}
 		if err != nil {
 			writeErr(w, 400, "invalid or changed attachment directory")
 			return
