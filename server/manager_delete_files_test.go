@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -79,6 +80,18 @@ func TestDeleteTaskFilesRemovesOnlyOwnedWorkspaceAndTranscripts(t *testing.T) {
 	for _, fixture := range append(removed, kept...) {
 		createDeleteFixture(t, dataDir, fixture.path, fixture.isDir)
 	}
+	if runtime.GOOS != "windows" {
+		createProtectedUploadDeleteFixture(t, dataDir, 77, 12)
+		createProtectedUploadDeleteFixture(t, dataDir, 78, 13)
+		removed = append(removed, struct {
+			path  string
+			isDir bool
+		}{path: filepath.Join(privateTaskUploadsDir, "tasks", "77", "12"), isDir: true})
+		kept = append(kept, struct {
+			path  string
+			isDir bool
+		}{path: filepath.Join(privateTaskUploadsDir, "tasks", "78", "13"), isDir: true})
+	}
 
 	deleted, err := deleteTaskFiles(dataDir, "77", 12)
 	if err != nil {
@@ -93,6 +106,82 @@ func TestDeleteTaskFilesRemovesOnlyOwnedWorkspaceAndTranscripts(t *testing.T) {
 	for _, fixture := range kept {
 		assertPathExists(t, filepath.Join(dataDir, fixture.path))
 	}
+}
+
+func TestStageTaskFilesRollbackRestoresPrivateUploads(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows private-directory ownership is fail-closed pending ACL verification")
+	}
+	dataDir := t.TempDir()
+	privatePath := createProtectedUploadDeleteFixture(t, dataDir, 77, 12)
+	stage, err := stageTaskFiles(dataDir, "77", 12)
+	if err != nil || !stage.deleted {
+		t.Fatalf("stage private task uploads: %v", err)
+	}
+	assertPathMissing(t, privatePath)
+	if err := stage.rollback(); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(filepath.Join(privatePath, "uploads", "report.txt"))
+	if err != nil || string(content) != "private attachment" {
+		t.Fatalf("private upload not restored: %q %v", content, err)
+	}
+}
+
+func TestStageTaskFilesRejectsLinkedPrivateUploadRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows private-directory ownership is fail-closed pending ACL verification")
+	}
+	dataDir := t.TempDir()
+	workspace := filepath.Join(dataDir, "tasks", "77", "marker")
+	if err := os.MkdirAll(filepath.Dir(workspace), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(workspace, []byte("retain"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(dataDir, privateTaskUploadsDir, "tasks", "77")
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	sentinel := filepath.Join(outside, "sentinel")
+	if err := os.WriteFile(sentinel, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(parent, "12")); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	if _, err := stageTaskFiles(dataDir, "77", 12); err == nil {
+		t.Fatal("linked private upload root was accepted")
+	}
+	assertPathExists(t, workspace)
+	content, err := os.ReadFile(sentinel)
+	if err != nil || string(content) != "untouched" {
+		t.Fatalf("outside sentinel changed: %q %v", content, err)
+	}
+}
+
+func createProtectedUploadDeleteFixture(t *testing.T, dataDir string, taskID, explorationID int64) string {
+	t.Helper()
+	root, err := openPrivateTaskUploadRoot(dataDir, taskID, explorationID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := root.OpenFile(filepath.Join("uploads", "report.txt"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		root.Close()
+		t.Fatal(err)
+	}
+	if _, err := file.Write([]byte("private attachment")); err != nil {
+		file.Close()
+		root.Close()
+		t.Fatal(err)
+	}
+	if err := errors.Join(file.Close(), root.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dataDir, privateTaskUploadsDir, "tasks", fmt.Sprint(taskID), fmt.Sprint(explorationID))
 }
 
 func TestDeleteTaskFilesReportsTranscriptOnlyDeletion(t *testing.T) {
@@ -250,6 +339,10 @@ func TestManagerDeleteTaskRestoresFilesAndTrafficWhenPostgresDeleteFails(t *test
 	createDeleteFixture(t, dataDir, filepath.Join("tasks", task.ID), true)
 	transcriptPath := filepath.Join(dataDir, "transcripts", fmt.Sprintf("exp%d-main.jsonl", task.ExpID))
 	createDeleteFixture(t, dataDir, filepath.Join("transcripts", filepath.Base(transcriptPath)), false)
+	var privatePath string
+	if runtime.GOOS != "windows" {
+		privatePath = createProtectedUploadDeleteFixture(t, dataDir, taskID, task.ExpID)
+	}
 
 	tr, err := traffic.Open(filepath.Join(dataDir, "traffic"), "127.0.0.1:0")
 	if err != nil {
@@ -287,6 +380,9 @@ FOR EACH ROW WHEN (OLD.id = %d) EXECUTE FUNCTION %s()`, triggerName, taskID, fun
 	}
 	assertPathExists(t, filepath.Join(dataDir, "tasks", task.ID))
 	assertPathExists(t, transcriptPath)
+	if privatePath != "" {
+		assertPathExists(t, filepath.Join(privatePath, "uploads", "report.txt"))
+	}
 	if got, err := os.ReadFile(trafficMarker); err != nil || string(got) != "original traffic" {
 		t.Fatalf("traffic tree was not restored: content=%q err=%v", got, err)
 	}

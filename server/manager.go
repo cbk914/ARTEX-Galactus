@@ -1874,6 +1874,25 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 			return nil, err
 		}
 	}
+	// Protected operator uploads are outside the executor workspace. Include
+	// only this task/exploration pair in the same rollback-safe delete stage.
+	privateUploads := filepath.Join(dataDir, privateTaskUploadsDir, "tasks", taskID, strconv.FormatInt(explorationID, 10))
+	if _, err := os.Lstat(privateUploads); err == nil {
+		numericID, parseErr := strconv.ParseInt(taskID, 10, 64)
+		if parseErr != nil || numericID <= 0 {
+			return nil, errors.New("invalid private upload cleanup identity")
+		}
+		privateRoot, openErr := openPrivateTaskUploadRoot(dataDir, numericID, explorationID, false)
+		if openErr != nil {
+			return nil, fmt.Errorf("inspect private task uploads: %w", openErr)
+		}
+		if err := privateRoot.Close(); err != nil {
+			return nil, err
+		}
+		targets = append(targets, privateUploads)
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
 
 	transcriptDir := filepath.Join(dataDir, "transcripts")
 	entries, err := os.ReadDir(transcriptDir)
@@ -1942,7 +1961,7 @@ func (s *taskFileDeleteStage) rollback() error {
 			errs = append(errs, fmt.Errorf("inspect restore destination %s: %w", move.source, err))
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(move.source), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(move.source), 0o700); err != nil {
 			errs = append(errs, fmt.Errorf("create restore parent for %s: %w", move.source, err))
 			continue
 		}
