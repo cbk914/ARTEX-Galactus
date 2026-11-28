@@ -22,11 +22,11 @@ type mcpClient interface {
 
 // connectMCP dials one MCP server per its transport. Callers must Close the client.
 func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege, taskIsolation bool) (mcpClient, error) {
+	if taskIsolation {
+		return nil, fmt.Errorf("MCP is unavailable while campaign isolation is active: sandbox-backed MCP transport is required")
+	}
 	switch m.Transport {
 	case "stdio":
-		if taskIsolation {
-			return nil, fmt.Errorf("stdio MCP is unavailable while campaign isolation is active: sandbox-backed MCP transport is required")
-		}
 		if m.Command == "" {
 			return nil, fmt.Errorf("stdio transport is missing a command")
 		}

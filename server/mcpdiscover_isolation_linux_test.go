@@ -5,9 +5,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,5 +52,31 @@ func TestStdioMCPDoesNotStartOnHostDuringTaskIsolation(t *testing.T) {
 			t.Fatalf("non-isolated MCP command did not start: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRemoteMCPDoesNotDialDuringTaskIsolation(t *testing.T) {
+	var requests atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	for _, transport := range []string{"http", "sse"} {
+		t.Run(transport, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			client, err := connectMCP(ctx, &db.MCPServer{Name: "synthetic", Transport: transport, URL: target.URL}, ExecPrivilege{}, true)
+			if client != nil {
+				_ = client.Close()
+				t.Fatal("isolated mode returned a remote MCP client")
+			}
+			if err == nil || !strings.Contains(err.Error(), "sandbox-backed MCP transport is required") {
+				t.Fatalf("isolated mode did not refuse remote MCP: %v", err)
+			}
+		})
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("isolated mode contacted shared remote MCP %d times", got)
 	}
 }
