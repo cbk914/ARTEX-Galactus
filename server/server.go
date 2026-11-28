@@ -33,6 +33,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/sandboxbroker"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
@@ -204,9 +205,26 @@ type triggeredRun struct {
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string, opts ...Option) *Server {
+	s, err := newServer(ctx, m, skillDir, dataDir, keyDir, nil, opts...)
+	if err != nil {
+		log.Fatalf("[sandbox] server initialization: %v", err)
+	}
+	return s
+}
+
+// NewWithTaskSandboxBroker installs the verified broker client before task
+// restoration, MCP discovery or any other background agent work can begin.
+func NewWithTaskSandboxBroker(ctx context.Context, m *Manager, skillDir, dataDir, keyDir string, broker *sandboxbroker.Client, opts ...Option) (*Server, error) {
+	if broker == nil {
+		return nil, errors.New("task sandbox broker is required")
+	}
+	return newServer(ctx, m, skillDir, dataDir, keyDir, broker, opts...)
+}
+
+func newServer(ctx context.Context, m *Manager, skillDir, dataDir, keyDir string, broker taskSandboxBackend, opts ...Option) (*Server, error) {
 	key, err := loadOrCreateJWTKey(keyDir, dataDir)
 	if err != nil {
-		log.Fatalf("[auth] JWT key: %v", err)
+		return nil, fmt.Errorf("JWT key: %w", err)
 	}
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, revocationRequired: true, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
@@ -235,6 +253,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
+	}
+	if broker != nil {
+		controller, err := s.newTaskSandboxController(broker)
+		if err != nil {
+			return nil, err
+		}
+		s.taskSandboxes = controller
 	}
 	s.initSetupToken()
 	s.loadPasswordVersion()
@@ -307,9 +332,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, func() bool { return s.taskSandboxes != nil }) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
 		domainReg := s.buildDomainReg()
 		wireTools(m.pg, domainReg, func() bool { return s.taskSandboxes != nil }) // built-in tools table: filter per agent + override description/schema + inject defaults
-		seedPrompts(m.pg)            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
-		warnBrokenSkills(s.skillDir) // surface skills whose frontmatter silently failed to parse
-		s.seedOrchestrationTools()   // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
+		seedPrompts(m.pg)                                                         // seed built-in agent default prompt bodies into agent_prompts (only when empty)
+		warnBrokenSkills(s.skillDir)                                              // surface skills whose frontmatter silently failed to parse
+		s.seedOrchestrationTools()                                                // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -357,7 +382,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
-	return s
+	return s, nil
 }
 
 // Restored deadline and worker loops must inherit the same context as new tasks,

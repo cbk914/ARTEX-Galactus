@@ -50,6 +50,16 @@ func NewUnixClient(path string) (*Client, error) {
 
 func (c *Client) Close() { c.transport.CloseIdleConnections() }
 
+// Ping proves that the root-only socket is serving the expected broker API
+// before ARTEX restores any task runtime in campaign-isolation mode.
+func (c *Client) Ping(ctx context.Context) error {
+	data, err := c.request(ctx, http.MethodGet, "/v1/status", nil, http.StatusNoContent)
+	if err != nil || len(data) != 0 {
+		return errors.New("broker unavailable")
+	}
+	return nil
+}
+
 func (c *Client) Create(ctx context.Context, campaignID int64) (string, error) {
 	if campaignID <= 0 {
 		return "", errors.New("invalid campaign ID")

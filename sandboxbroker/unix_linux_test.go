@@ -51,6 +51,14 @@ func TestServeUnixUsesRootOnlySocket(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("socket mode: %v %v", info, err)
 	}
+	brokerClient, err := NewUnixClient(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer brokerClient.Close()
+	if err := brokerClient.Ping(context.Background()); err != nil {
+		t.Fatalf("root client preflight: %v", err)
+	}
 	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", path)
 	}}}
@@ -110,6 +118,9 @@ func TestServeUnixUsesRootOnlySocket(t *testing.T) {
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatalf("socket remained after shutdown: %v", err)
+	}
+	if err := brokerClient.Ping(context.Background()); err == nil {
+		t.Fatal("broker preflight accepted a removed socket")
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/sandboxbroker"
 	"github.com/Autumn-27/artex/server"
 )
 
@@ -114,6 +115,7 @@ func run() int {
 		execGID = flag.Int("exec-gid", server.DefaultExecGID, "gid that agent processes run as")
 		// Development escape of the isolation self-test, off by default.
 		devNoIsolation = flag.Bool(server.DevNoIsolationFlag, false, "DEVELOPMENT ONLY: on Linux as root, start even when the agent isolation self-test fails; agent processes and file tools may then read the server's keys, config and database credentials")
+		brokerSocket   = flag.String("sandbox-broker-socket", "", "root-controlled Unix socket for opt-in campaign task sandboxing")
 	)
 	flag.Parse()
 
@@ -207,6 +209,22 @@ func run() int {
 		slog.Error("[config] enforce isolation failed", "err", err)
 		return 1
 	}
+	var brokerClient *sandboxbroker.Client
+	if *brokerSocket != "" {
+		brokerClient, err = sandboxbroker.NewUnixClient(*brokerSocket)
+		if err != nil {
+			slog.Error("[sandbox] invalid broker socket", "err", err)
+			return 1
+		}
+		defer brokerClient.Close()
+		pingCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err = brokerClient.Ping(pingCtx)
+		cancel()
+		if err != nil {
+			slog.Error("[sandbox] broker preflight failed", "err", err)
+			return 1
+		}
+	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -219,7 +237,16 @@ func run() int {
 	}
 	defer mgr.Close()
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation))
+	var srv *server.Server
+	if brokerClient != nil {
+		srv, err = server.NewWithTaskSandboxBroker(ctx, mgr, skillDir, *dataDir, keyDir, brokerClient, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation))
+		if err != nil {
+			slog.Error("[sandbox] controller setup failed", "err", err)
+			return 1
+		}
+	} else {
+		srv = server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation))
+	}
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.

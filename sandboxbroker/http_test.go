@@ -21,6 +21,22 @@ func brokerRequest(t *testing.T, handler http.Handler, method, path, body string
 	return response
 }
 
+func TestBrokerStatusIsBodylessAndDoesNotCreateSandbox(t *testing.T) {
+	engine := &fakeEngine{}
+	broker, err := New(engine, testImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := newHTTPHandler(broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := brokerRequest(t, handler, http.MethodGet, "/v1/status", "")
+	if response.Code != http.StatusNoContent || response.Body.Len() != 0 || engine.created != 0 {
+		t.Fatalf("status response=%d body=%q created=%d", response.Code, response.Body.String(), engine.created)
+	}
+}
+
 func TestBrokerHTTPUsesOpaqueHandleWithoutCampaignSelectorOnRun(t *testing.T) {
 	engine := &fakeEngine{}
 	broker, err := New(engine, testImage)
