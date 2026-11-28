@@ -1,11 +1,11 @@
 # Implementation state
 
-Updated: 2026-11-28. Branch: `codex/galactus-integration` at security baseline `4db123ff36aa0325b05fd333c98f74d892db5f93`.
+Updated: 2026-11-28. Branch: `codex/galactus-integration` at merge commit `423db1c4c95f9e939c413d9797f34bf9a211184d` (security baseline `4db123f`).
 
 | Work item | Priority | State | Dependencies | Evidence / test result | Next action |
 |---|---|---|---|---|---|
 | G-001 baseline/provenance | P0 | In progress | None | Fork renamed; exact reference pins and licenses recorded; merge-tree found three conflicts | Complete feature inventory and validate merge |
-| Fork main reconciliation | P0 | Local merge under validation | G-001 | Main and security branch each 122 commits ahead of merge base. Security migrations remain 15–17; chat bridges moved to 18. Go compiles; disposable PostgreSQL `go test ./db` passed before the new lineage regression; the focused alternate-lineage regression now passes. Frontend syntax check passed, full build blocked by offline npm cache. | Finish review, commit local merge; design conversion for main-lineage databases |
+| Fork main reconciliation | P0 | Merged locally; validation incomplete | G-001 | Main and security branch each 122 commits ahead of merge base. Security migrations remain 15–17; chat bridges moved to 18. Go compiles; disposable PostgreSQL `go test ./db` passed before the new lineage regression; the focused alternate-lineage regression now passes. Frontend syntax check passed, full build blocked by offline npm cache. | Review merged functionality and security; design conversion for main-lineage databases |
 | G-026 telemetry/privacy | P0 | Blocked from enablement | License and source audit | Slither MCP `METRICS.md` confirms opt-out Sentry events; no integration installed | Audit dependencies, remove telemetry in packaged source, prove network denial |
 | G-002 license/SBOM | P0 | In progress | Pins | Root license checks; existing source-only CycloneDX SBOM found at `docs/security/sbom/source-2026-11-27.cdx.json`; merged go.mod reclassifies brotli as direct without changing its version, so SBOM metadata needs refresh | File/dependency audit and SBOM |
 | ARTEX-001 / ARTEX-005 | P0 | Open in security backlog | Existing remediation branch | `docs/security/REGRESSION-MATRIX.md` | Complete without weakening isolation |
