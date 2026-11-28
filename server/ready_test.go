@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -173,6 +174,51 @@ func TestReadyRequiresLiveBrokerInTaskIsolationMode(t *testing.T) {
 	if strings.Contains(response.Body.String(), "synthetic broker outage") {
 		t.Fatal("readiness exposed broker diagnostics")
 	}
+}
+
+func TestReadyRejectsLostTaskHandleAfterBrokerRestart(t *testing.T) {
+	store := &sandboxTaskStore{rows: map[int64]*db.Task{7: {ID: 7, ExplorationID: 70}}}
+	backend := &boundBackendRecorder{
+		sandboxBackendRecorder: &sandboxBackendRecorder{created: make(map[int64]int)},
+		bindings:               make(map[int64]string),
+		handles:                make(map[int64]string),
+	}
+	controller, err := newTaskSandboxController(store, backend, func(string) (func(), bool) { return func() {}, true }, []byte(strings.Repeat("k", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controller.Run(context.Background(), agent.RunInfo{TaskID: 7, ExplorationID: 70}, "true"); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newReadyServer(t, func(context.Context) error { return nil })
+	s.taskSandboxes = controller
+	s.brokerPing = func(context.Context) error { return nil }
+	h := s.Handler()
+	assertReadyResponse(t, readyRequest(h, http.MethodGet, "/api/ready"), http.StatusOK, true)
+	backend.boundMu.Lock()
+	delete(backend.handles, 7) // broker restarted, but its status endpoint is healthy
+	backend.boundMu.Unlock()
+	expireBrokerCache := func() {
+		s.readyBroker.mu.Lock()
+		s.readyBroker.checked = time.Now().Add(-2 * readyCacheTTL)
+		s.readyBroker.mu.Unlock()
+	}
+	expireBrokerCache()
+	response := readyRequest(h, http.MethodGet, "/api/ready")
+	assertReadyResponse(t, response, http.StatusServiceUnavailable, false)
+	if strings.Contains(response.Body.String(), "handle-7") {
+		t.Fatal("readiness disclosed a sandbox handle")
+	}
+	backend.boundMu.Lock()
+	backend.handles[7] = "handle-foreign"
+	backend.boundMu.Unlock()
+	expireBrokerCache()
+	assertReadyResponse(t, readyRequest(h, http.MethodGet, "/api/ready"), http.StatusServiceUnavailable, false)
+	backend.boundMu.Lock()
+	backend.handles[7] = "handle-7"
+	backend.boundMu.Unlock()
+	expireBrokerCache()
+	assertReadyResponse(t, readyRequest(h, http.MethodGet, "/api/ready"), http.StatusOK, true)
 }
 
 func TestReadyPingTimeout(t *testing.T) {

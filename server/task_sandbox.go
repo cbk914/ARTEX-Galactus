@@ -87,6 +87,47 @@ func (c *taskSandboxController) bindingToken(info agent.RunInfo) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// verifyActiveHandles checks that the broker still owns each handle retained
+// by this controller. It never creates a sandbox or exposes a handle to HTTP.
+func (c *taskSandboxController) verifyActiveHandles(ctx context.Context) error {
+	if c == nil {
+		return errors.New("task sandbox controller is unavailable")
+	}
+	c.mu.Lock()
+	type activeEntry struct {
+		taskID int64
+		entry  *taskSandboxEntry
+	}
+	entries := make([]activeEntry, 0, len(c.entries))
+	for id, entry := range c.entries {
+		entries = append(entries, activeEntry{taskID: id, entry: entry})
+	}
+	c.mu.Unlock()
+	for _, active := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if active.entry == nil {
+			return errors.New("task sandbox registry contains a nil entry")
+		}
+		active.entry.mu.Lock()
+		handle, explorationID, closed := active.entry.handle, active.entry.expID, active.entry.closed
+		active.entry.mu.Unlock()
+		if closed || handle == "" {
+			continue
+		}
+		if c.broker == nil || explorationID <= 0 || len(c.bindingKey) == 0 {
+			return errors.New("task sandbox handle has no verifiable binding")
+		}
+		binding := c.bindingToken(agent.RunInfo{TaskID: active.taskID, ExplorationID: explorationID})
+		owned, found, err := c.broker.LookupBound(ctx, active.taskID, binding)
+		if err != nil || !found || owned != handle {
+			return errors.New("task sandbox handle is absent or changed")
+		}
+	}
+	return ctx.Err()
+}
+
 // newTaskSandboxController connects the controller to the real task deletion
 // barrier. The caller must supply a client for a verified root-only socket.
 func (s *Server) newTaskSandboxController(broker taskSandboxBackend) (*taskSandboxController, error) {

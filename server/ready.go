@@ -78,7 +78,12 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if ready && s.taskSandboxes != nil {
-		ready = s.brokerPing != nil && s.readyBroker.check(r.Context(), s.brokerPing)
+		ready = s.brokerPing != nil && s.readyBroker.check(r.Context(), func(ctx context.Context) error {
+			if err := s.brokerPing(ctx); err != nil {
+				return err
+			}
+			return s.taskSandboxes.verifyActiveHandles(ctx)
+		})
 	}
 	status := http.StatusServiceUnavailable
 	if ready {
