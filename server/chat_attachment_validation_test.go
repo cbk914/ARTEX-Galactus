@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,6 +47,62 @@ func TestValidateChatAttachmentsCanonicalizesMetadata(t *testing.T) {
 	legacy[0].SHA256 = strings.Repeat("0", 64)
 	if _, err := validateChatAttachments(context.Background(), base, legacy); err == nil {
 		t.Fatal("changed content accepted")
+	}
+}
+
+func TestSandboxChatAttachmentsRequireOriginalDigest(t *testing.T) {
+	base := t.TempDir()
+	uploads := filepath.Join(base, "uploads")
+	if err := os.Mkdir(uploads, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(uploads, "report.txt")
+	original := []byte("original")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	attachment := chatAttachment{Name: "report.txt", Path: "uploads/report.txt", Size: int64(len(original))}
+	if _, err := validateSandboxChatAttachmentsRoot(context.Background(), root, []chatAttachment{attachment}); err == nil {
+		t.Fatal("isolated task accepted an attachment without the upload digest")
+	}
+	sum := sha256.Sum256(original)
+	attachment.SHA256 = hex.EncodeToString(sum[:])
+	if err := os.WriteFile(path, []byte("modified"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validateSandboxChatAttachmentsRoot(context.Background(), root, []chatAttachment{attachment}); err == nil {
+		t.Fatal("isolated task accepted bytes changed since upload")
+	}
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := validateSandboxChatAttachmentsRoot(context.Background(), root, []chatAttachment{attachment})
+	if err != nil || len(got) != 1 || got[0].SHA256 != attachment.SHA256 {
+		t.Fatalf("valid isolated attachment: got=%+v err=%v", got, err)
+	}
+}
+
+func TestTaskChatRejectsLegacyAttachmentWithoutDigestInSandboxMode(t *testing.T) {
+	dataDir := t.TempDir()
+	uploads := filepath.Join(dataDir, "tasks", "7", "main", "uploads")
+	if err := os.MkdirAll(uploads, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uploads, "report.txt"), []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{dir: dataDir, tasks: map[string]*Task{"7": {ID: "7", ExpID: 70}}}
+	s := &Server{m: m, engine: NewEngine(m), taskSandboxes: &taskSandboxController{}}
+	request := httptest.NewRequest(http.MethodPost, "/api/tasks/chat?task=7", strings.NewReader(`{"message":"inspect","attachments":[{"name":"report.txt","path":"uploads/report.txt","size":8}]}`))
+	response := httptest.NewRecorder()
+	s.chat(response, request)
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid or changed attachment") {
+		t.Fatalf("isolated task chat accepted a legacy attachment: status=%d body=%q", response.Code, response.Body.String())
 	}
 }
 

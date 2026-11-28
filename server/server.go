@@ -4517,7 +4517,11 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer attachmentRoot.Close()
-		canonical, err := validateChatAttachmentsRoot(r.Context(), attachmentRoot, req.Attachments)
+		validateAttachments := validateChatAttachmentsRoot
+		if s.taskSandboxes != nil {
+			validateAttachments = validateSandboxChatAttachmentsRoot
+		}
+		canonical, err := validateAttachments(r.Context(), attachmentRoot, req.Attachments)
 		if err != nil {
 			writeErr(w, 400, "invalid or changed attachment")
 			return

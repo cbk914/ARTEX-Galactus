@@ -30,6 +30,14 @@ func validateChatAttachments(ctx context.Context, baseDir string, attachments []
 }
 
 func validateChatAttachmentsRoot(ctx context.Context, baseRoot *os.Root, attachments []chatAttachment) ([]chatAttachment, error) {
+	return validateChatAttachmentsRootMode(ctx, baseRoot, attachments, false)
+}
+
+func validateSandboxChatAttachmentsRoot(ctx context.Context, baseRoot *os.Root, attachments []chatAttachment) ([]chatAttachment, error) {
+	return validateChatAttachmentsRootMode(ctx, baseRoot, attachments, true)
+}
+
+func validateChatAttachmentsRootMode(ctx context.Context, baseRoot *os.Root, attachments []chatAttachment, requireDigest bool) ([]chatAttachment, error) {
 	if len(attachments) == 0 {
 		return nil, nil
 	}
@@ -59,6 +67,9 @@ func validateChatAttachmentsRoot(ctx context.Context, baseRoot *os.Root, attachm
 	for _, attachment := range attachments {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if requireDigest && len(attachment.SHA256) != 64 {
+			return nil, errors.New("isolated task attachment requires its upload digest")
 		}
 		name := strings.TrimPrefix(attachment.Path, "uploads/")
 		if !strings.HasPrefix(attachment.Path, "uploads/") || name == "" || name == "." || name == ".." ||
