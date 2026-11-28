@@ -182,6 +182,7 @@ type Server struct {
 	side            *sideQuestionState
 	uploadOnce      sync.Once
 	uploadSlots     chan struct{}
+	privateUploadMu sync.Mutex
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.

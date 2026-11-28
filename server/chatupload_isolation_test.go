@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -143,6 +145,141 @@ func TestIsolatedTaskUploadBatchFailureRemovesPrivateMetadata(t *testing.T) {
 		if err != nil || len(entries) != 0 {
 			t.Fatalf("failed batch left %s entries: %v, err=%v", child, entries, err)
 		}
+	}
+}
+
+func TestIsolatedTaskUploadRefusesRetainedFileQuota(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows private-directory ownership is fail-closed pending ACL verification")
+	}
+	dataDir := t.TempDir()
+	root, err := openPrivateTaskUploadRoot(dataDir, 7, 70, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < privateTaskUploadMaxFiles; i++ {
+		file, err := root.OpenFile(fmt.Sprintf("uploads/file-%03d", i), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root.Close()
+	m := &Manager{dir: dataDir, tasks: map[string]*Task{"7": {ID: "7", ExpID: 70}}}
+	s := &Server{m: m, engine: NewEngine(m), taskSandboxes: &taskSandboxController{}}
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	part, err := form.CreateFormFile("file", "extra.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte("synthetic")); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/upload?scope=task&id=7", &body)
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	rec := httptest.NewRecorder()
+	s.chatUpload(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "quota exceeded") {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, privateTaskUploadsDir, "tasks", "7", "70", "uploads", "extra.txt")); !os.IsNotExist(err) {
+		t.Fatalf("quota rejection left an uploaded file: %v", err)
+	}
+}
+
+func TestPrivateTaskUploadUsageCountsRetainedBytes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows private-directory ownership is fail-closed pending ACL verification")
+	}
+	root, err := openPrivateTaskUploadRoot(t.TempDir(), 7, 70, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for i := 0; i < 4; i++ {
+		file, err := root.OpenFile(fmt.Sprintf("uploads/sparse-%d", i), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Truncate(maxChatUpload); err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count, bytes, err := privateTaskUploadUsage(root)
+	if err != nil || count != 4 || bytes != privateTaskUploadMaxBytes {
+		t.Fatalf("retained storage: count=%d bytes=%d err=%v", count, bytes, err)
+	}
+}
+
+func TestIsolatedTaskUploadConcurrentRequestsCannotExceedFileQuota(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows private-directory ownership is fail-closed pending ACL verification")
+	}
+	dataDir := t.TempDir()
+	root, err := openPrivateTaskUploadRoot(dataDir, 7, 70, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < privateTaskUploadMaxFiles-1; i++ {
+		file, err := root.OpenFile(fmt.Sprintf("uploads/existing-%03d", i), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root.Close()
+	m := &Manager{dir: dataDir, tasks: map[string]*Task{"7": {ID: "7", ExpID: 70}}}
+	s := &Server{m: m, engine: NewEngine(m), taskSandboxes: &taskSandboxController{}}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	results := make([]int, 2)
+	for i := range results {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			var body bytes.Buffer
+			form := multipart.NewWriter(&body)
+			part, err := form.CreateFormFile("file", fmt.Sprintf("new-%d.txt", i))
+			if err != nil {
+				results[i] = -1
+				return
+			}
+			if _, err := part.Write([]byte("synthetic")); err != nil {
+				results[i] = -1
+				return
+			}
+			if err := form.Close(); err != nil {
+				results[i] = -1
+				return
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/chat/upload?scope=task&id=7", &body)
+			req.Header.Set("Content-Type", form.FormDataContentType())
+			rec := httptest.NewRecorder()
+			<-start
+			s.chatUpload(rec, req)
+			results[i] = rec.Code
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	if !((results[0] == http.StatusOK && results[1] == http.StatusRequestEntityTooLarge) || (results[1] == http.StatusOK && results[0] == http.StatusRequestEntityTooLarge)) {
+		t.Fatalf("concurrent upload statuses = %v", results)
+	}
+	entries, err := os.ReadDir(filepath.Join(dataDir, privateTaskUploadsDir, "tasks", "7", "70", "uploads"))
+	if err != nil || len(entries) != privateTaskUploadMaxFiles {
+		t.Fatalf("retained upload count=%d err=%v", len(entries), err)
 	}
 }
 

@@ -192,16 +192,6 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	var savedNames []string
 	var savedMetadataIDs []string
 	committed := false
-	defer func() {
-		if !committed {
-			for _, name := range savedNames {
-				_ = uploadDir.Remove(name)
-			}
-			for _, id := range savedMetadataIDs {
-				_ = root.Remove(filepath.Join("metadata", id+".json"))
-			}
-		}
-	}()
 	r.Body = http.MaxBytesReader(w, r.Body, maxChatUpload+chatUploadMultipartOverhead)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		var sizeErr *http.MaxBytesError
@@ -226,6 +216,29 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusRequestEntityTooLarge, chatUploadLimitMessage)
 		return
 	}
+	if taskScoped && s.taskSandboxes != nil {
+		s.privateUploadMu.Lock()
+		defer s.privateUploadMu.Unlock()
+		count, bytes, err := privateTaskUploadUsage(root)
+		if errors.Is(err, errPrivateTaskUploadQuota) || err == nil && (len(files) > privateTaskUploadMaxFiles-count || totalSize > privateTaskUploadMaxBytes-bytes) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "private task attachment storage quota exceeded")
+			return
+		}
+		if err != nil {
+			writeErr(w, 500, "private task attachment storage is unsafe")
+			return
+		}
+	}
+	defer func() {
+		if !committed {
+			for _, name := range savedNames {
+				_ = uploadDir.Remove(name)
+			}
+			for _, id := range savedMetadataIDs {
+				_ = root.Remove(filepath.Join("metadata", id+".json"))
+			}
+		}
+	}()
 	out := make([]chatAttachment, 0, len(files))
 	for _, hdr := range files {
 		name := filepath.Base(hdr.Filename) // strip any path component
