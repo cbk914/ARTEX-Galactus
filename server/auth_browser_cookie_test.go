@@ -13,8 +13,9 @@ import (
 )
 
 type sessionRevocationsStub struct {
-	tokens map[string]bool
-	err    error
+	tokens    map[string]bool
+	err       error
+	revokeErr error
 }
 
 func (s *sessionRevocationsStub) IsSessionRevoked(token string) (bool, error) {
@@ -38,6 +39,9 @@ func TestSessionRevocationReadFailureFailsClosed(t *testing.T) {
 }
 
 func (s *sessionRevocationsStub) RevokeSession(token string, _ time.Time) error {
+	if s.revokeErr != nil {
+		return s.revokeErr
+	}
 	s.tokens[token] = true
 	return nil
 }
@@ -160,8 +164,23 @@ func TestBrowserSessionUpgradeLogoutAndLocalStreamCORS(t *testing.T) {
 	migrate.Header.Set("Origin", "http://localhost:8787")
 	w = httptest.NewRecorder()
 	s.authMigrate(w, migrate)
-	if cookies := w.Result().Cookies(); w.Code != 200 || len(cookies) != 1 || !cookies[0].HttpOnly || strings.Contains(w.Body.String(), token) {
+	cookies := w.Result().Cookies()
+	if w.Code != 200 || len(cookies) != 1 || !cookies[0].HttpOnly || strings.Contains(w.Body.String(), token) {
 		t.Fatalf("migration status=%d cookies=%v body=%s", w.Code, cookies, w.Body.String())
+	}
+	migratedToken := cookies[0].Value
+	if migratedToken == token || s.sessionOK(token) || !s.sessionOK(migratedToken) {
+		t.Fatal("migration reused the legacy bearer or failed to revoke it")
+	}
+	oldClaims, oldValid := parseSessionClaims(token, s.jwtKey)
+	newClaims, newValid := parseSessionClaims(migratedToken, s.jwtKey)
+	if !oldValid || !newValid || *newClaims.Pwd != *oldClaims.Pwd {
+		t.Fatal("migration changed the authenticated password version")
+	}
+	w = httptest.NewRecorder()
+	s.authMigrate(w, migrate)
+	if w.Code != http.StatusUnauthorized || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("revoked legacy bearer was accepted again: status=%d cookies=%v", w.Code, w.Result().Cookies())
 	}
 	migrate.Header.Set("Origin", "https://evil.example")
 	w = httptest.NewRecorder()
@@ -170,7 +189,7 @@ func TestBrowserSessionUpgradeLogoutAndLocalStreamCORS(t *testing.T) {
 		t.Fatalf("foreign migration status=%d cookies=%v", w.Code, w.Result().Cookies())
 	}
 	foreign := httptest.NewRequest(http.MethodPost, "http://localhost:8787/api/auth/logout", nil)
-	foreign.AddCookie(&http.Cookie{Name: "artex_token", Value: token})
+	foreign.AddCookie(&http.Cookie{Name: "artex_token", Value: migratedToken})
 	foreign.Header.Set("Origin", "https://evil.example")
 	w = httptest.NewRecorder()
 	s.authLogout(w, foreign)
@@ -178,14 +197,14 @@ func TestBrowserSessionUpgradeLogoutAndLocalStreamCORS(t *testing.T) {
 		t.Fatalf("foreign logout status=%d cookies=%v", w.Code, w.Result().Cookies())
 	}
 	logout := httptest.NewRequest(http.MethodPost, "http://localhost:8787/api/auth/logout", nil)
-	logout.AddCookie(&http.Cookie{Name: "artex_token", Value: token})
+	logout.AddCookie(&http.Cookie{Name: "artex_token", Value: migratedToken})
 	logout.Header.Set("Origin", "http://localhost:8787")
 	w = httptest.NewRecorder()
 	s.authLogout(w, logout)
 	if cookies := w.Result().Cookies(); w.Code != 200 || len(cookies) != 1 || cookies[0].MaxAge != -1 || !cookies[0].HttpOnly {
 		t.Fatalf("logout status=%d cookies=%v", w.Code, cookies)
 	}
-	if s.sessionOK(token) {
+	if s.sessionOK(migratedToken) {
 		t.Fatal("logout left the same token valid as a copied bearer")
 	}
 
@@ -221,5 +240,29 @@ func TestBrowserSessionUpgradeLogoutAndLocalStreamCORS(t *testing.T) {
 				t.Fatalf("CORS status=%d origin=%q credentials=%q", w.Code, w.Header().Get("Access-Control-Allow-Origin"), w.Header().Get("Access-Control-Allow-Credentials"))
 			}
 		})
+	}
+}
+
+func TestBrowserMigrationRequiresDurableRevocationBeforeCookie(t *testing.T) {
+	store := &sessionRevocationsStub{tokens: make(map[string]bool), revokeErr: errors.New("database unavailable")}
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: store}
+	legacy, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "http://localhost:8787/api/auth/migrate", nil)
+	request.Header.Set("Authorization", "Bearer "+legacy)
+	request.Header.Set("X-ARTEX-Browser-Session", "1")
+	request.Header.Set("Origin", "http://localhost:8787")
+	w := httptest.NewRecorder()
+	s.authMigrate(w, request)
+	if w.Code != http.StatusServiceUnavailable || len(w.Result().Cookies()) != 0 || !s.sessionOK(legacy) {
+		t.Fatalf("failed revocation issued a cookie or invalidated the old session: status=%d", w.Code)
+	}
+	store.revokeErr = nil
+	w = httptest.NewRecorder()
+	s.authMigrate(w, request)
+	if cookies := w.Result().Cookies(); w.Code != http.StatusOK || len(cookies) != 1 || cookies[0].Value == legacy || !s.sessionOK(cookies[0].Value) || s.sessionOK(legacy) {
+		t.Fatalf("retry did not rotate the legacy session: status=%d cookies=%v", w.Code, cookies)
 	}
 }

@@ -470,19 +470,37 @@ func (s *Server) authSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"authenticated": true})
 }
 
-// authMigrate exchanges a legacy localStorage bearer for a server-owned cookie.
-// The browser removes its old copy regardless of this request's outcome.
+// authMigrate rotates a legacy localStorage bearer into a server-owned cookie.
+// The old bearer is durably revoked before the new cookie is sent. The browser
+// removes its old copy regardless of this request's outcome.
 func (s *Server) authMigrate(w http.ResponseWriter, r *http.Request) {
 	if !sameOrigin(r) || r.Header.Get("X-ARTEX-Browser-Session") != "1" {
 		writeErr(w, http.StatusForbidden, "browser session migration requires a same-origin request")
 		return
 	}
 	h := r.Header.Get("Authorization")
-	if !strings.HasPrefix(h, "Bearer ") || !s.sessionOK(strings.TrimPrefix(h, "Bearer ")) {
+	token := strings.TrimPrefix(h, "Bearer ")
+	if !strings.HasPrefix(h, "Bearer ") || !s.sessionOK(token) {
 		writeErr(w, http.StatusUnauthorized, "legacy session is invalid or expired")
 		return
 	}
-	setBrowserSessionCookie(w, r, strings.TrimPrefix(h, "Bearer "))
+	claims, valid := parseSessionClaims(token, s.jwtKey)
+	if !valid || s.revocations == nil {
+		writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+		return
+	}
+	// Keep the validated old password version. A concurrent password rotation
+	// must not turn an obsolete browser token into a current-version session.
+	replacement, err := signJWTVersion(s.jwtKey, *claims.Pwd)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+		return
+	}
+	if err := s.revocations.RevokeSession(token, claims.ExpiresAt.Time); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+		return
+	}
+	setBrowserSessionCookie(w, r, replacement)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
