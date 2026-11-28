@@ -35,6 +35,7 @@ const legacySSEProtocolVersion = "2024-11-05"
 // mcpMaxRPCBytes is the largest JSON-RPC response (JSON body or SSE data
 // payload) the client will buffer. A remote MCP server is untrusted.
 const mcpMaxRPCBytes = 8 << 20
+const mcpSSEEndpointTimeout = 120 * time.Second
 
 // ToolName mirrors mcp.ToolName so remote tools share the mcp__server__tool scheme.
 func ToolName(server, name string) string { return "mcp__" + server + "__" + name }
@@ -216,11 +217,13 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
 	streamCtx, cancel := context.WithCancel(context.Background())
-	// The caller's context bounds endpoint discovery. Once discovered, the SSE
+	handshakeCtx, cancelHandshake := context.WithTimeout(ctx, mcpSSEEndpointTimeout)
+	defer cancelHandshake()
+	// The caller's context and the hard ceiling bound endpoint discovery. The SSE
 	// stream must survive that context so later tool calls can reuse it.
 	var handshakeMu sync.Mutex
 	handshakeDone := false
-	stopOnCancel := context.AfterFunc(ctx, func() {
+	stopOnCancel := context.AfterFunc(handshakeCtx, func() {
 		handshakeMu.Lock()
 		defer handshakeMu.Unlock()
 		if !handshakeDone {
@@ -240,8 +243,8 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	resp, err := hc.Do(req)
 	if err != nil {
 		cancel()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if handshakeCtx.Err() != nil {
+			return nil, handshakeCtx.Err()
 		}
 		return nil, err
 	}
@@ -255,13 +258,13 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	if err != nil {
 		resp.Body.Close()
 		cancel()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if handshakeCtx.Err() != nil {
+			return nil, handshakeCtx.Err()
 		}
 		return nil, err
 	}
 	handshakeMu.Lock()
-	if err := ctx.Err(); err != nil {
+	if err := handshakeCtx.Err(); err != nil {
 		handshakeMu.Unlock()
 		resp.Body.Close()
 		cancel()
@@ -284,7 +287,7 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		protocol:     legacySSEProtocolVersion,
 	}
 	go c.readLegacySSE(reader)
-	if err := c.initialize(ctx); err != nil {
+	if err := c.initialize(handshakeCtx); err != nil {
 		_ = c.Close()
 		return nil, err
 	}
