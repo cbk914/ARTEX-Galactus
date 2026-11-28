@@ -163,7 +163,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		DeepSeekSearchModel:   m.webSearch.DeepSeekModel,
 		WebSearchProxy:        m.webSearch.Proxy,
 		WorkingDir:            mainDir, // the main run directory <workDir>/tasks/<taskID>/main
-		ToolOutputDir:         TaskToolOutputDir(m.workDir, taskID, mainDir),
+		ToolOutputDir:         taskToolOutputDirForRun(m.workDir, taskID, mainDir, m.taskShell != nil),
 		MaxTurns:              m.maxTurns,                             // 0 = unlimited (configurable in agent management)
 		Compaction:            compactionConfig(m.compactionWindow()), // long chats stay within the window
 		Todos:                 actool.NewTodoStore(),                  // session-level temporary todos (TodoWrite), planning only, dropped on exit

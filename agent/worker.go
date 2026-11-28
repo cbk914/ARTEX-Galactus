@@ -672,8 +672,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		Settlement: settle,
 		// large tool output spills to a file with a head + pointer (SDK tool.Capture);
 		// full output preserved on disk, in cmd-output/ or in the task's spill
-		// directory (spill.go). The truncation cap uses the SDK default (30000 chars).
-		ToolOutputDir: TaskToolOutputDir(w.workDir, taskID, runDir),
+		// directory (spill.go). Task sandbox runs disable host-side spilling and
+		// truncate other oversized tool results. The cap uses the SDK default (30000 chars).
+		ToolOutputDir: taskToolOutputDirForRun(w.workDir, taskID, runDir, w.taskShell != nil),
 		Compaction:    compactionConfig(w.compactionWindow()), // long tool-heavy runs stay within the window
 		Todos:         actool.NewTodoStore(),                  // session-level scratch todos (TodoWrite), pure planning, discarded on exit
 		NonStreaming:  w.nonStreaming(),                       // when this profile selects non-streaming, use Provider.Complete

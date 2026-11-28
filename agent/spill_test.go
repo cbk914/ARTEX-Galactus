@@ -143,3 +143,25 @@ func TestToolOutputDir(t *testing.T) {
 		t.Errorf("forwarded calls: pre %d post %d stop %d, want 2 each", inner.pre, inner.post, inner.stop)
 	}
 }
+
+func TestTaskSandboxDisablesSDKHostSpill(t *testing.T) {
+	base := t.TempDir()
+	runDir := filepath.Join(base, "tasks", "17", "main")
+	made := false
+	SetSpillDirMaker(func(base, dir string) error {
+		made = true
+		return nil
+	}, func(string) error { return nil })
+	t.Cleanup(func() { SetSpillDirMaker(nil, nil) })
+	dir := taskToolOutputDirForRun(base, 17, runDir, true)
+	if dir != "" || made {
+		t.Fatalf("sandbox run created host spill directory: dir=%q made=%v", dir, made)
+	}
+	output := actool.Capture(&actool.ToolContext{OutputDir: dir, MaxOutputChars: 64}, strings.Repeat("secret", 100))
+	if strings.Contains(output, "<persisted-output>") || !strings.Contains(output, "truncated") {
+		t.Fatalf("sandbox output was not truncated without a host spill: %q", output)
+	}
+	if entries, err := os.ReadDir(base); err != nil || len(entries) != 0 {
+		t.Fatalf("sandbox run wrote host files: %v, %v", entries, err)
+	}
+}

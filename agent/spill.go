@@ -65,6 +65,16 @@ func TaskToolOutputDir(base string, taskID int64, runDir string) string {
 	return toolOutputDir(base, runDir, TaskSpillDir(base, strconv.FormatInt(taskID, 10)))
 }
 
+// taskToolOutputDirForRun disables Norma host-side output spilling when a task
+// sandbox runner is installed. Capture then truncates oversized output instead
+// of writing a shared host file; broker-backed tools store their own full output.
+func taskToolOutputDirForRun(base string, taskID int64, runDir string, isolated bool) string {
+	if isolated {
+		return ""
+	}
+	return TaskToolOutputDir(base, taskID, runDir)
+}
+
 // SessionToolOutputDir is the ToolOutputDir of a chat that works in runDir.
 func SessionToolOutputDir(base, sessionID, runDir string) string {
 	return toolOutputDir(base, runDir, SessionSpillDir(base, sessionID))
