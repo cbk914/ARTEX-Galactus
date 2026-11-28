@@ -17,3 +17,7 @@ Snapshot reviewed on 2026-11-28. Exact repository pins:
 These classifications were checked against root LICENSE files at the pins (Credshields uses LICENSE.md). They do not establish per-file or transitive dependency obligations. ARTEX-Pro's web/LICENSE is MIT but its scope is undetermined. Its NOTICE.md and THIRD_PARTY_NOTICES.md need component-level review before code import.
 
 The local integration branch starts from `4db123ff36aa0325b05fd333c98f74d892db5f93`. No files from these reference repositories have been copied into it.
+
+## Additional local reference checkout
+
+The existing `X:\Github\ARTEX-Pro` checkout is clean at `db0f6261e1b0d78e8c0876c3b84c8adcc1c3aa2b` (2026-11-26). The earlier comparison pin `2b4fe8f7865d6fc7f50c1965023c5ee534000ab8` is not present in that checkout, so their ancestry and feature delta were not verified here. This is a second exact local snapshot, not proof of the current GitHub head. Its `server/delivery_report.go`, `db/finding_delivery_reports.go` and `web/src/lib/cvss-v4.ts` exist; the ARTEX-Galactus integration tree has no equivalent delivery-report route or deterministic CVSS v4 scorer confirmed by the targeted path and symbol search. No source was imported.
