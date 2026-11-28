@@ -131,27 +131,39 @@ func (c *taskSandboxController) BeginInteractive(ctx context.Context, info agent
 		}
 		break
 	}
+	// The returned release may be called by more than one cleanup path. Each
+	// lease must decrement the shared count at most once, including when two
+	// releases race or terminal sandbox retirement fails.
+	var releaseOnce sync.Once
+	var releaseErr error
 	return func() error {
-		c.mu.Lock()
-		lease := c.interactive[info.TaskID]
-		if lease.count == 0 || lease.explorationID != info.ExplorationID {
-			c.mu.Unlock()
-			return errors.New("interactive sandbox lease changed")
-		}
-		lease.count--
-		if lease.count == 0 {
-			delete(c.interactive, info.TaskID)
-		} else {
-			c.interactive[info.TaskID] = lease
-		}
-		c.mu.Unlock()
-		if lease.count != 0 {
-			return nil
-		}
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return c.RetireTerminalTask(cleanupCtx, info.TaskID)
+		releaseOnce.Do(func() {
+			releaseErr = c.releaseInteractive(info)
+		})
+		return releaseErr
 	}, nil
+}
+
+func (c *taskSandboxController) releaseInteractive(info agent.RunInfo) error {
+	c.mu.Lock()
+	lease := c.interactive[info.TaskID]
+	if lease.count == 0 || lease.explorationID != info.ExplorationID {
+		c.mu.Unlock()
+		return errors.New("interactive sandbox lease changed")
+	}
+	lease.count--
+	if lease.count == 0 {
+		delete(c.interactive, info.TaskID)
+	} else {
+		c.interactive[info.TaskID] = lease
+	}
+	c.mu.Unlock()
+	if lease.count != 0 {
+		return nil
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return c.RetireTerminalTask(cleanupCtx, info.TaskID)
 }
 
 // addInteractiveLocked is called with c.mu held. A revived task cannot reuse a

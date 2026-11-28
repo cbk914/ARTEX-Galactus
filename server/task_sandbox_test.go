@@ -241,6 +241,60 @@ func TestTaskSandboxInteractiveLeaseRetainsTerminalSandboxUntilRelease(t *testin
 	}
 }
 
+func TestTaskSandboxInteractiveLeaseReleaseIsIdempotent(t *testing.T) {
+	c, store, backend, _ := newSandboxTestController(t)
+	ctx := context.Background()
+	info := agent.RunInfo{TaskID: 7, ExplorationID: 70, Interactive: true}
+	store.mu.Lock()
+	store.rows[7].Status = "done"
+	store.mu.Unlock()
+	first, err := c.BeginInteractive(ctx, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := c.BeginInteractive(ctx, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Run(ctx, info, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := first(); err != nil {
+		t.Fatal(err)
+	}
+	if err := first(); err != nil {
+		t.Fatalf("repeated release failed: %v", err)
+	}
+	var repeated sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		repeated.Add(1)
+		go func() {
+			defer repeated.Done()
+			if err := first(); err != nil {
+				t.Errorf("concurrent repeated release failed: %v", err)
+			}
+		}()
+	}
+	repeated.Wait()
+	if _, err := c.Run(ctx, info, "still authorized"); err != nil {
+		t.Fatalf("repeated first release revoked the second lease: %v", err)
+	}
+	backend.mu.Lock()
+	removedBeforeSecond := len(backend.removed)
+	backend.mu.Unlock()
+	if removedBeforeSecond != 0 {
+		t.Fatal("repeated first release retired a sandbox during the second turn")
+	}
+	if err := second(); err != nil {
+		t.Fatal(err)
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if len(backend.removed) != 1 {
+		t.Fatalf("terminal sandbox retirement count = %d, want 1", len(backend.removed))
+	}
+}
+
 func TestTaskSandboxUploadBindsTaskExplorationAndHandle(t *testing.T) {
 	controller, _, backend, admit := newSandboxTestController(t)
 	valid := agent.RunInfo{TaskID: 7, ExplorationID: 70}
