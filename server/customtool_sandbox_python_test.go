@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -132,22 +134,22 @@ os.chdir("/")
 	}
 }
 
-func TestScriptToolKeepsConversationPath(t *testing.T) {
-	interp, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 unavailable")
-	}
+func TestScriptToolRefusesHostConversationDuringTaskIsolation(t *testing.T) {
 	controller, _, backend, _ := newSandboxTestController(t)
 	s := &Server{m: &Manager{dir: t.TempDir()}, taskSandboxes: controller}
 	ctx := agent.WithRunInfo(context.Background(), agent.RunInfo{SessionID: "synthetic-chat"})
-	result, err := s.runScriptToolWithInterpreter(ctx, "fixture", scriptExec{Code: "print('CHAT_SCRIPT_OK')"}, nil, nil, interp)
-	if err != nil || !strings.Contains(result.Flatten(), "CHAT_SCRIPT_OK") {
-		t.Fatalf("conversation script result = %q, %v", result.Flatten(), err)
+	marker := filepath.Join(t.TempDir(), "started")
+	result, err := s.runScriptToolWithInterpreter(ctx, "fixture", scriptExec{Code: "open(" + strconv.Quote(marker) + ", 'w').write('started')"}, nil, nil, "python3")
+	if err != nil || !result.IsError || !strings.Contains(result.Flatten(), campaignChatIsolationError) {
+		t.Fatalf("conversation script was not refused: %q, %v", result.Flatten(), err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("conversation script reached host: %v", err)
 	}
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
 	if len(backend.ran) != 0 {
-		t.Fatalf("conversation script used task broker: %v", backend.ran)
+		t.Fatalf("conversation script reached task broker: %v", backend.ran)
 	}
 }
 

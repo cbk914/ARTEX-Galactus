@@ -409,6 +409,8 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"status": "stopping"})
 }
 
+const campaignChatIsolationError = "conversation execution is unavailable while campaign isolation is active: sandbox-backed chat execution is required"
+
 // pgSendConversationMessage persists the human turn, then runs the agent in the
 // background (steps stream to conversation_activities, polled by the client). One
 // in-flight turn per conversation.
@@ -428,6 +430,10 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	msg := strings.TrimSpace(req.Message)
 	if msg == "" && len(req.Attachments) == 0 {
 		writeErr(w, 400, "Message cannot be empty")
+		return
+	}
+	if s.taskSandboxes != nil {
+		writeErr(w, http.StatusServiceUnavailable, campaignChatIsolationError)
 		return
 	}
 	agentMessage, ok := s.prepareChatMentionMessage(w, msg)
@@ -573,6 +579,12 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		}
 	}
 	if ctx.Err() != nil {
+		return
+	}
+	if s.taskSandboxes != nil {
+		finishReason = campaignChatIsolationError
+		_, _ = s.m.pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
+			Summary: "(error: " + finishReason + ")", Detail: finishReason})
 		return
 	}
 	// precedence: the conversation agent's own binding → this conversation's pin → global.

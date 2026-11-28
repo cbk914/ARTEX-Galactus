@@ -146,6 +146,8 @@ Local prototype commit: `7f5e525`.
 
 ARTEX-001/005 staged MCP launch guard: when a task sandbox controller is installed, `connectMCP` refuses `stdio` transport before spawning its host process. The same check covers per-run tool assembly and direct discovery; an explicit error replaces an unsafe host launch. A synthetic regression observed no host marker in isolated mode and a launched command in the existing mode. The offline `server` package suite passed from a binary readable by the executor UID, and `go vet ./server` passed. The default server does not install the controller, and HTTP/SSE MCP, chat, interactive sessions and other host process routes still need their own boundary. ARTEX-001/005 remain open.
 
+ARTEX-001/005 staged conversation guard: with a task sandbox controller installed, top-level message submission, scheduled conversation turns and session uploads now refuse host execution or writes. Custom command and Python tools reject conversation-attributed calls before reaching the host or task broker. Focused synthetic tests observed no host marker for command and Python calls and an HTTP 503 for session upload in a disposable, network-disconnected Go image. The `server` package suite and `go vet ./server` passed there; PostgreSQL-backed cases were not exercised. The ordinary mode is unchanged. This guard does not provide sandbox-backed conversation execution or cover every remaining process, file and browser path; ARTEX-001/005 remain open.
+
 ## ARTEX-009 partial authorization model
 
 Latest local commits: `fb67e34` (policy evaluator and migration 17) and `082f14a` (authenticated operator API). Both are staged implementation steps; execution enforcement remains open.

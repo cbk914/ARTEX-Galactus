@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -53,18 +54,23 @@ func TestCommandToolSandboxDoesNotFallBackToHost(t *testing.T) {
 	}
 }
 
-func TestCommandToolKeepsConversationPath(t *testing.T) {
+func TestCommandToolRefusesHostConversationDuringTaskIsolation(t *testing.T) {
 	controller, _, backend, _ := newSandboxTestController(t)
 	s := &Server{taskSandboxes: controller}
 	ctx := agent.WithRunInfo(context.Background(), agent.RunInfo{SessionID: "synthetic-chat"})
-	result, err := s.runCommandTool(ctx, "fixture", json.RawMessage(`{"command":"echo CHAT_OK"}`), nil, nil)
-	if err != nil || !strings.Contains(result.Flatten(), "CHAT_OK") {
-		t.Fatalf("conversation command result = %q, %v", result.Flatten(), err)
+	marker := filepath.Join(t.TempDir(), "started")
+	command, _ := json.Marshal(commandExec{Command: "printf started > " + shellQuote(marker)})
+	result, err := s.runCommandTool(ctx, "fixture", command, nil, nil)
+	if err != nil || !result.IsError || !strings.Contains(result.Flatten(), campaignChatIsolationError) {
+		t.Fatalf("conversation command was not refused: %q, %v", result.Flatten(), err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("conversation command reached host: %v", err)
 	}
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
 	if len(backend.ran) != 0 {
-		t.Fatalf("conversation command used task broker: %v", backend.ran)
+		t.Fatalf("conversation command reached task broker: %v", backend.ran)
 	}
 }
 

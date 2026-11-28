@@ -456,7 +456,10 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 		return actool.Errorf(guard.TargetBlockMessage(res)), nil
 	}
 	runInfo := agent.RunInfoFrom(ctx)
-	if s.taskSandboxes != nil && !pureConversationRun(runInfo) {
+	if s.taskSandboxes != nil && pureConversationRun(runInfo) {
+		return actool.Errorf(campaignChatIsolationError), nil
+	}
+	if s.taskSandboxes != nil {
 		if spec.TimeoutMs < 0 || spec.TimeoutMs > 30000 {
 			return actool.Errorf("task sandbox command timeout must be between 1 and 30000 ms"), nil
 		}
@@ -519,7 +522,10 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 
 func (s *Server) runScriptToolWithInterpreter(ctx context.Context, key string, spec scriptExec, params map[string]any, tc *actool.ToolContext, interp string) (actool.Result, error) {
 	runInfo := agent.RunInfoFrom(ctx)
-	if s.taskSandboxes != nil && !pureConversationRun(runInfo) {
+	if s.taskSandboxes != nil && pureConversationRun(runInfo) {
+		return actool.Errorf(campaignChatIsolationError), nil
+	}
+	if s.taskSandboxes != nil {
 		if spec.TimeoutMs < 0 || spec.TimeoutMs > 30000 {
 			return actool.Errorf("task sandbox script timeout must be between 1 and 30000 ms"), nil
 		}

@@ -103,6 +103,10 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "scope must be task / session / staging")
 		return
 	}
+	if s.taskSandboxes != nil && sub == "sessions" {
+		writeErr(w, http.StatusServiceUnavailable, campaignChatIsolationError)
+		return
+	}
 	id := r.URL.Query().Get("id")
 	if !safeChatID.MatchString(id) {
 		writeErr(w, 400, "invalid id")
