@@ -30,6 +30,20 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 	return append(tools[:len(tools):len(tools)], governedFetch{webFetch})
 }
 
+// withTaskWebFetch omits the server-process HTTP client for sandboxed task runs.
+// An approved, campaign-bound network transport must replace it before enablement.
+func withTaskWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert string, isolated bool) []actool.CoreTool {
+	if isolated {
+		return tools
+	}
+	return withWebFetch(ctx, tools, proxy, caCert)
+}
+
+// taskWebSearchEnabled keeps Norma from constructing its host network search tool.
+func taskWebSearchEnabled(enabled, isolated bool) bool {
+	return enabled && !isolated
+}
+
 // egressGovernor resolves the governor of a WebFetch call, once per call so a
 // changed noise profile applies to the next call; a test may pin it.
 var egressGovernor = egress.Current

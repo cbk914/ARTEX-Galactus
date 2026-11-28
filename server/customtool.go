@@ -633,6 +633,9 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 // ---------- http: native request + proxy ----------
 
 func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
+	if s.taskSandboxes != nil {
+		return actool.Errorf("host HTTP tools are unavailable while campaign isolation is active"), nil
+	}
 	var spec httpExec
 	_ = json.Unmarshal(execRaw, &spec)
 	method := strings.ToUpper(strings.TrimSpace(spec.Method))
