@@ -22,13 +22,17 @@ func (s *fixtureSource) LoadCampaignNetworkRules(_ context.Context, campaignID i
 }
 
 type fixtureResolver struct {
-	answers []netip.Addr
-	err     error
-	reads   int
+	answers  []netip.Addr
+	err      error
+	reads    int
+	onLookup func()
 }
 
 func (r *fixtureResolver) LookupNetIP(_ context.Context, _, _ string) ([]netip.Addr, error) {
 	r.reads++
+	if r.onLookup != nil {
+		r.onLookup()
+	}
 	return append([]netip.Addr(nil), r.answers...), r.err
 }
 
@@ -78,7 +82,7 @@ func TestGatePinsAuthorizedLocalPeerAndFailsClosed(t *testing.T) {
 	if len(dialer.addresses) != 1 || dialer.addresses[0] != "tcp 127.0.0.1:"+strconv.Itoa(port) {
 		t.Fatalf("dial was not pinned to the checked IP: %v", dialer.addresses)
 	}
-	if source.reads != 1 || resolver.reads != 1 {
+	if source.reads != 2 || resolver.reads != 1 {
 		t.Fatalf("unexpected reads: policy=%d dns=%d", source.reads, resolver.reads)
 	}
 
@@ -115,6 +119,48 @@ func TestGatePinsAuthorizedLocalPeerAndFailsClosed(t *testing.T) {
 	assertDenied(1, target)
 	if len(denials) != 9 || denials[len(denials)-1].Reason != "hostname-not-authorized" {
 		t.Fatalf("blocked connection audit: %+v", denials)
+	}
+}
+
+func TestGateRejectsPolicyRevokedDuringDNS(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	target := net.JoinHostPort("target.test", strconv.Itoa(port))
+	host := rule("allow", "hostname", "target.test", "tcp", port)
+	peer := rule("allow", "ip", "127.0.0.1", "tcp", port)
+	for _, change := range []struct {
+		name   string
+		mutate func(*fixtureSource)
+	}{
+		{"revoked", func(s *fixtureSource) { s.rules[1] = nil }},
+		{"outage", func(s *fixtureSource) { s.err = errors.New("policy unavailable") }},
+		{"expired", func(s *fixtureSource) { s.rules[1][0].ExpiresAt = time.Now().Add(-time.Second) }},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			source := &fixtureSource{rules: map[int64][]Rule{1: {host, peer}}}
+			resolver := &fixtureResolver{answers: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
+			resolver.onLookup = func() { change.mutate(source) }
+			dialer := &fixtureDialer{}
+			var denials []Denial
+			gate, err := New(source, resolver, dialer, func(_ context.Context, denial Denial) error {
+				denials = append(denials, denial)
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := gate.Dial(context.Background(), 1, "tcp", target)
+			if conn != nil {
+				conn.Close()
+			}
+			if !errors.Is(err, ErrDenied) || conn != nil || len(dialer.addresses) != 0 || len(denials) != 1 {
+				t.Fatalf("stale policy reached dialer: conn=%v err=%v dials=%v denials=%v", conn, err, dialer.addresses, denials)
+			}
+		})
 	}
 }
 

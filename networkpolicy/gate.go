@@ -194,8 +194,25 @@ func hostnameApproved(rules []Rule, hostname, network string, port int, now time
 	return approved
 }
 
+func (g *Gate) currentRules(ctx context.Context, campaignID int64) ([]Rule, string) {
+	rules, err := g.source.LoadCampaignNetworkRules(ctx, campaignID)
+	if err != nil {
+		return nil, "policy-unavailable"
+	}
+	if len(rules) > 4096 {
+		return nil, "policy-too-large"
+	}
+	for _, rule := range rules {
+		if !validRule(rule) {
+			return nil, "invalid-policy"
+		}
+	}
+	return rules, ""
+}
+
 // Dial requires every DNS answer to be authorized, then dials a numeric peer.
-// The policy source is read anew for every call; a failed read denies egress.
+// The policy source is read anew for every call and again after DNS resolution;
+// a failed read or a revocation during DNS denies egress.
 func (g *Gate) Dial(ctx context.Context, campaignID int64, network, target string) (net.Conn, error) {
 	if campaignID <= 0 || (network != "tcp" && network != "udp") {
 		return g.deny(campaignID, network, target, "invalid-request")
@@ -221,17 +238,9 @@ func (g *Gate) Dial(ctx context.Context, campaignID int64, network, target strin
 			return g.deny(campaignID, network, target, "invalid-hostname")
 		}
 	}
-	rules, err := g.source.LoadCampaignNetworkRules(ctx, campaignID)
-	if err != nil {
-		return g.deny(campaignID, network, target, "policy-unavailable")
-	}
-	if len(rules) > 4096 {
-		return g.deny(campaignID, network, target, "policy-too-large")
-	}
-	for _, rule := range rules {
-		if !validRule(rule) {
-			return g.deny(campaignID, network, target, "invalid-policy")
-		}
+	rules, reason := g.currentRules(ctx, campaignID)
+	if reason != "" {
+		return g.deny(campaignID, network, target, reason)
 	}
 	now := time.Now()
 	if hostname != "" {
@@ -241,6 +250,16 @@ func (g *Gate) Dial(ctx context.Context, campaignID int64, network, target strin
 		peers, err = g.resolver.LookupNetIP(ctx, "ip", hostname)
 		if err != nil || len(peers) == 0 || len(peers) > 64 {
 			return g.deny(campaignID, network, target, "dns-unavailable")
+		}
+		// DNS may wait while an operator revokes the hostname or peer pin.
+		// Re-read both decisions before selecting a numeric peer to dial.
+		rules, reason = g.currentRules(ctx, campaignID)
+		if reason != "" {
+			return g.deny(campaignID, network, target, reason)
+		}
+		now = time.Now()
+		if !hostnameApproved(rules, hostname, network, port, now) {
+			return g.deny(campaignID, network, target, "hostname-not-authorized")
 		}
 	}
 	for i, peer := range peers {
