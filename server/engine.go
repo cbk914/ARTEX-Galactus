@@ -52,18 +52,6 @@ func (e *Engine) bumpDrop(taskID string) int64 {
 	return atomic.AddInt64(v.(*int64), 1)
 }
 
-// preview collapses newlines and trims s to a short rune-safe snippet for one-line
-// log output (avoids dumping a multi-KB summary/detail into the log).
-func preview(s string, n int) string {
-	s = strings.ReplaceAll(s, "\r", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	r := []rune(s)
-	if len(r) > n {
-		return string(r[:n]) + "…"
-	}
-	return string(r)
-}
-
 // model_error (provider/API failure: LLM-layer transient retries exhausted, or the
 // stream broke midway after starting). A work that ends this way is neither
 // "tried but unfinished" nor a real failure — it is external jitter, so permanently blocking it
@@ -723,8 +711,8 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 		// NO LONGER SILENT: dropping a record breaks command↔result pairing in the
 		// trace — a tool_use whose tool_result was lost shows as "Running" forever, and
 		// a lost 'result'/'round' record leaves the session with no summary ("no summary").
-		// Everything needed to analyze the root cause goes into ONE error-level line: reason class,
-		// summary preview, running drop count for this task, and — on the FK case — a
+		// Operational metadata goes into one error-level line: reason class,
+		// running drop count for this task, and — on the FK case — a
 		// live probe of WHY the parent exploration is unreachable.
 		n := e.bumpDrop(t.ID)
 		diag := ""
@@ -739,8 +727,8 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 					storeID, t.ExpID, exists, refs, maxID)
 			}
 		}
-		log.Printf("[activity] task %s dropping activity record (%d dropped for this task so far) worker=%s kind=%s tool=%s tuid=%s reason=%s summary=%q: %v%s",
-			t.ID, n, r.Worker, r.Kind, r.Tool, r.ToolUseID, dropReason(err), preview(r.Summary, 80), err, diag)
+		log.Printf("[activity] task %s dropping activity record (%d dropped for this task so far) worker=%s kind=%s tool=%s tuid=%s reason=%s: %v%s",
+			t.ID, n, r.Worker, r.Kind, r.Tool, r.ToolUseID, dropReason(err), err, diag)
 		if t.Store != nil {
 			if qerr := t.Store.EnqueueActivity(r, err.Error()); qerr != nil {
 				log.Printf("[activity] task %s outbox: %v", t.ID, qerr)
@@ -1026,13 +1014,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		pctx := e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false)
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
+		met, _, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
 		e.EndLLMCall(t.ID)
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
 		case met:
-			log.Printf("[planner] task %s judged all goals met: %s", t.ID, reason)
+			log.Printf("[planner] task %s judged all goals met", t.ID)
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
 			statusErr := e.m.SetTaskStatus(t.ID, "done")
 			if statusErr != nil {
