@@ -454,17 +454,32 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 	// again during publication because an untrusted directory can change while
 	// the request is being processed.
 	names := make([]string, len(files))
+	destinations := make([]string, len(files))
 	for i, hdr := range files {
 		name := path.Base(strings.ReplaceAll(hdr.Filename, "\\", "/"))
 		if name == "" || name == "." || name == ".." {
 			writeErr(w, 400, "invalid upload filename")
 			return
 		}
-		if _, ok := resolveDestination(name); !ok {
+		for _, prior := range names[:i] {
+			if uploadNamesCollide(prior, name, runtime.GOOS) {
+				writeErr(w, 400, "duplicate upload filename")
+				return
+			}
+		}
+		dest, ok := resolveDestination(name)
+		if !ok {
 			writeErr(w, 400, "invalid path")
 			return
 		}
+		for _, prior := range destinations[:i] {
+			if uploadNamesCollide(prior, dest.realPath, runtime.GOOS) {
+				writeErr(w, 400, "duplicate upload destination")
+				return
+			}
+		}
 		names[i] = name
+		destinations[i] = dest.realPath
 	}
 	saved := 0
 	for i, hdr := range files {
@@ -480,6 +495,10 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 		saved++
 	}
 	writeJSON(w, 200, map[string]any{"uploaded": saved})
+}
+
+func uploadNamesCollide(a, b, goos string) bool {
+	return a == b || (goos == "windows" && strings.EqualFold(a, b))
 }
 
 func saveUpload(ctx context.Context, hdr *multipart.FileHeader, dest confinedPath) error {
