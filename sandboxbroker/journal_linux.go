@@ -157,6 +157,11 @@ func (d *DockerEngine) RecoverRecorded(ctx context.Context, j *FileJournal, imag
 				return fmt.Errorf("remove journaled upload helper for %s: %w", spec.Name, err)
 			}
 		}
+		if spec.GatewayVolume {
+			if err := d.RemoveGatewayHelper(ctx, spec); err != nil {
+				return fmt.Errorf("remove journaled gateway helper for %s: %w", spec.Name, err)
+			}
+		}
 		output, err := d.runner.Run(ctx, "ps", "-a", "--no-trunc",
 			"--filter=label="+ownershipLabel+"="+spec.Token,
 			"--filter=label="+ownerLabel+"="+spec.Owner,
@@ -166,6 +171,11 @@ func (d *DockerEngine) RecoverRecorded(ctx context.Context, j *FileJournal, imag
 		}
 		ids := strings.Fields(string(output))
 		if len(ids) == 0 {
+			if spec.GatewayVolume {
+				if err := d.RemoveGatewayVolume(ctx, spec); err != nil {
+					return fmt.Errorf("remove orphaned gateway volume for %s: %w", spec.Name, err)
+				}
+			}
 			if spec.UploadVolume {
 				if err := d.RemoveUploadVolume(ctx, spec); err != nil {
 					return fmt.Errorf("remove orphaned upload volume for %s: %w", spec.Name, err)
@@ -184,6 +194,11 @@ func (d *DockerEngine) RecoverRecorded(ctx context.Context, j *FileJournal, imag
 		}
 		if err := d.Remove(ctx, ids[0]); err != nil {
 			return fmt.Errorf("remove journaled sandbox %s: %w", spec.Name, err)
+		}
+		if spec.GatewayVolume {
+			if err := d.RemoveGatewayVolume(ctx, spec); err != nil {
+				return fmt.Errorf("remove journaled gateway volume for %s: %w", spec.Name, err)
+			}
 		}
 		if spec.UploadVolume {
 			if err := d.RemoveUploadVolume(ctx, spec); err != nil {

@@ -13,6 +13,7 @@ $socketVolume = "artex-broker-control-$suffix"
 $socket = '/run/artex-broker/broker.sock'
 $volumeCreated = $false
 $brokerCreated = $false
+$fixtureFailed = $false
 
 function Assert-Exit([string]$step) {
     if ($LASTEXITCODE -ne 0) { throw "$step failed (exit $LASTEXITCODE)" }
@@ -211,6 +212,7 @@ try {
     if ($children.Count -ne 2) { throw "expected two owned sandboxes; found $($children.Count)" }
     $owners = @()
     $uploadVolumes = @()
+    $gatewayVolumes = @()
     foreach ($id in $children) {
         $info = @(docker inspect $id | ConvertFrom-Json)[0]
         $owner = $info.Config.Labels.'org.artex.sandbox.owner'
@@ -227,18 +229,32 @@ try {
             $volumeInfo.Labels.'org.artex.sandbox.token' -ne $info.Config.Labels.'org.artex.sandbox.token') {
             throw "sandbox $id upload volume ownership does not match"
         }
+        $gatewayMounts = @($info.Mounts | Where-Object Destination -eq '/run/artex-gateway')
+        if ($gatewayMounts.Count -ne 1 -or $gatewayMounts[0].Type -ne 'volume' -or
+            $gatewayMounts[0].RW -or $gatewayMounts[0].Name -notmatch '^artex-gateway-[a-f0-9]{32}$') {
+            throw "sandbox $id lacks one private read-only gateway volume"
+        }
+        $gatewayVolumes += $gatewayMounts[0].Name
+        $gatewayInfo = @(docker volume inspect $gatewayMounts[0].Name | ConvertFrom-Json)[0]
+        if ($gatewayInfo.Labels.'org.artex.sandbox.owner' -ne $owner -or
+            $gatewayInfo.Labels.'org.artex.sandbox.token' -ne $info.Config.Labels.'org.artex.sandbox.token') {
+            throw "sandbox $id gateway volume ownership does not match"
+        }
         if ($info.HostConfig.NetworkMode -ne 'none' -or -not $info.HostConfig.ReadonlyRootfs -or
             $info.HostConfig.PidsLimit -ne 128 -or
             $info.Config.User -ne '10001:10001' -or
-            @($info.Mounts | Where-Object { $_.Type -ne 'tmpfs' -and $_.Destination -ne '/campaign/main/uploads' }).Count -ne 0) {
+            @($info.Mounts | Where-Object { $_.Type -ne 'tmpfs' -and $_.Destination -notin @('/campaign/main/uploads', '/run/artex-gateway') }).Count -ne 0) {
             throw "sandbox $id violated isolation policy"
         }
     }
     if (@($owners | Select-Object -Unique).Count -ne 1) { throw 'campaign sandboxes have different broker owners' }
     if (@($uploadVolumes | Select-Object -Unique).Count -ne 2) { throw 'campaigns shared an upload volume' }
+    if (@($gatewayVolumes | Select-Object -Unique).Count -ne 2) { throw 'campaigns shared a gateway volume' }
 
     $uploadReadOnly = Invoke-Broker 'POST' "/v1/sandboxes/$($first.handle)/run" '{"command":"test ! -w /campaign/main/uploads && test ! -e /campaign/main/uploads/marker && printf uploads-private"}' | ConvertFrom-Json
     if ($uploadReadOnly.output -ne 'uploads-private') { throw 'campaign upload volume is writable or unexpectedly populated' }
+    $gatewayReadOnly = Invoke-Broker 'POST' "/v1/sandboxes/$($first.handle)/run" '{"command":"test ! -w /run/artex-gateway && test ! -e /run/artex-gateway/gateway.sock && test \"$(stat -c %u:%g:%a /run/artex-gateway)\" = 10001:10001:700 && printf gateway-private"}' | ConvertFrom-Json
+    if ($gatewayReadOnly.output -ne 'gateway-private') { throw 'campaign gateway volume is writable, incorrectly owned or unexpectedly populated' }
 
     Invoke-Broker 'DELETE' "/v1/sandboxes/$($first.handle)" | Out-Null
     if (@(NewSandboxIDs $baseline).Count -ne 1) { throw 'explicit removal left an unexpected sandbox count' }
@@ -246,6 +262,11 @@ try {
         Where-Object { $_ -in $uploadVolumes })
     if ($remainingUploads.Count -ne 1) {
         throw "explicit removal left $($remainingUploads.Count) campaign upload volumes"
+    }
+    $remainingGateways = @(docker volume ls --filter 'name=^artex-gateway-' --format '{{.Name}}' |
+        Where-Object { $_ -in $gatewayVolumes })
+    if ($remainingGateways.Count -ne 1) {
+        throw "explicit removal left $($remainingGateways.Count) campaign gateway volumes"
     }
     if ($FileToolSmoke -or $BrowserSmoke) {
         $reused = Invoke-Broker 'POST' '/v1/sandboxes' '{"campaign_id":71}' | ConvertFrom-Json
@@ -295,18 +316,31 @@ try {
             throw "broker shutdown left upload volume $name"
         }
     }
+    foreach ($name in $gatewayVolumes) {
+        if (@(docker volume ls --filter "name=^$name$" --format '{{.Name}}').Count -ne 0) {
+            throw "broker shutdown left gateway volume $name"
+        }
+    }
     $leftoverUploads = @(docker volume ls --filter label=org.artex.sandbox.token --format '{{.Name}}' |
         Where-Object { $_ -and $_ -notin $uploadBaseline })
-    if ($leftoverUploads.Count -ne 0) { throw 'broker shutdown left a disposable campaign upload volume' }
+    if ($leftoverUploads.Count -ne 0) { throw 'broker shutdown left a disposable campaign volume' }
     docker run --rm --pull=never --network none --user 0:0 `
         --mount "type=volume,src=$socketVolume,dst=/run/artex-broker" `
         --tmpfs /app/data:rw,nosuid,nodev,noexec,size=1m `
         --tmpfs /app/keys:rw,nosuid,nodev,noexec,size=1m `
         --entrypoint /bin/sh $SandboxImage -c "test ! -e $socket"
     Assert-Exit 'broker socket cleanup'
-    Write-Output 'PASS: Docker-backed broker isolated campaigns, streamed and rejected synthetic uploads, and removed sandboxes, helper and volumes.'
+    Write-Output 'PASS: Docker-backed broker isolated campaigns, prepared private read-only gateway volumes, streamed and rejected synthetic uploads, and removed sandboxes, helpers and volumes.'
+} catch {
+    $fixtureFailed = $true
+    if ($brokerCreated) { docker logs --tail 40 $brokerName 2>$null }
+    throw
 } finally {
     if ($brokerCreated) { docker stop --time=80 $brokerName 2>$null | Out-Null }
     docker rm -f -v $brokerName 2>$null | Out-Null
-    if ($volumeCreated) { docker volume rm $socketVolume 2>$null | Out-Null }
+    if ($volumeCreated -and (-not $fixtureFailed -or -not $brokerCreated)) {
+        docker volume rm $socketVolume 2>$null | Out-Null
+    } elseif ($volumeCreated) {
+        Write-Warning "Preserved disposable broker journal volume $socketVolume for authenticated recovery after test failure."
+    }
 }

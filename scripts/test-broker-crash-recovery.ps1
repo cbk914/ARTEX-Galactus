@@ -13,6 +13,7 @@ $brokerCreated = $false
 $volumeCreated = $false
 $ownedID = ''
 $foreignID = ''
+$fixtureFailed = $false
 
 function Assert-Exit([string]$step) {
     if ($LASTEXITCODE -ne 0) { throw "$step failed (exit $LASTEXITCODE)" }
@@ -53,6 +54,7 @@ try {
     docker image inspect $BrokerImage | Out-Null
     Assert-Exit 'inspect broker image'
     $baseline = @(docker ps -a --format '{{.ID}}' --filter label=org.artex.sandbox.token)
+    $volumeBaseline = @(docker volume ls --format '{{.Name}}' --filter label=org.artex.sandbox.token)
 
     docker volume create --label org.artex.test=broker-crash-recovery $socketVolume | Out-Null
     Assert-Exit 'create disposable socket volume'
@@ -76,6 +78,13 @@ try {
     $owner = (@(docker inspect $ownedID | ConvertFrom-Json)[0]).Config.Labels.'org.artex.sandbox.owner'
     Assert-Exit 'inspect owner label'
     if ($owner -notmatch '^[a-f0-9]{32}$') { throw 'invalid owner label' }
+    $firstVolumes = @(docker volume ls --format '{{.Name}}' --filter label=org.artex.sandbox.token |
+        Where-Object { $_ -and $_ -notin $volumeBaseline })
+    if ($firstVolumes.Count -ne 2 -or
+        @($firstVolumes | Where-Object { $_ -match '^artex-upload-[a-f0-9]{32}$' }).Count -ne 1 -or
+        @($firstVolumes | Where-Object { $_ -match '^artex-gateway-[a-f0-9]{32}$' }).Count -ne 1) {
+        throw 'first sandbox did not own separate upload and gateway volumes'
+    }
 
     docker kill --signal=KILL $brokerName | Out-Null
     Assert-Exit 'kill disposable broker'
@@ -102,6 +111,10 @@ try {
     }
     if (-not $recovered) { docker logs $brokerName; throw 'orphaned sandbox was not recovered' }
     $ownedID = ''
+    if (@(docker volume ls --format '{{.Name}}' --filter label=org.artex.sandbox.token |
+            Where-Object { $_ -in $firstVolumes }).Count -ne 0) {
+        throw 'recovery left the first sandbox campaign volumes'
+    }
     docker inspect $foreignID | Out-Null
     Assert-Exit 'foreign-labeled fixture survived recovery'
 
@@ -115,13 +128,25 @@ try {
     if ($newOwner -ne $owner) { throw 'broker owner changed on restart' }
     Invoke-Broker 'DELETE' "/v1/sandboxes/$($second.handle)" | Out-Null
     $ownedID = ''
+    if (@(docker volume ls --format '{{.Name}}' --filter label=org.artex.sandbox.token |
+            Where-Object { $_ -and $_ -notin $volumeBaseline }).Count -ne 0) {
+        throw 'second sandbox removal left campaign volumes'
+    }
     docker stop --time=80 $brokerName | Out-Null
     Assert-Exit 'graceful stop after recovery'
-    Write-Output 'PASS: crashed broker recovered its journaled sandbox, preserved a foreign-labeled container, and reused its owner identity.'
+    Write-Output 'PASS: crashed broker recovered its journaled sandbox and both campaign volumes, preserved a foreign-labeled container, and reused its owner identity.'
+} catch {
+    $fixtureFailed = $true
+    if ($brokerCreated) { docker logs --tail 40 $brokerName 2>$null }
+    throw
 } finally {
     if ($brokerCreated) { docker stop --time=80 $brokerName 2>$null | Out-Null }
     docker rm -f -v $brokerName 2>$null | Out-Null
     if ($ownedID) { docker rm -f -v $ownedID 2>$null | Out-Null }
     if ($foreignID) { docker rm -f -v $foreignID 2>$null | Out-Null }
-    if ($volumeCreated) { docker volume rm $socketVolume 2>$null | Out-Null }
+    if ($volumeCreated -and -not $fixtureFailed) {
+        docker volume rm $socketVolume 2>$null | Out-Null
+    } elseif ($volumeCreated) {
+        Write-Warning "Preserved disposable broker journal volume $socketVolume for authenticated recovery after test failure."
+    }
 }

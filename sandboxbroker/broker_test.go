@@ -17,6 +17,7 @@ type fakeEngine struct {
 	created, started, verified, executed, delivered, removed int
 	uploadsDelivered                                         int
 	volumesCreated, volumesRemoved                           int
+	gatewaysCreated, gatewaysRemoved                         int
 	failure                                                  string
 	failRemove                                               bool
 	lastInput                                                []byte
@@ -34,6 +35,21 @@ func (f *fakeEngine) RemoveUploadVolume(context.Context, Spec) error {
 	f.volumesRemoved++
 	if f.failure == "volume-remove" {
 		return errors.New("volume removal failure")
+	}
+	return nil
+}
+func (f *fakeEngine) CreateGatewayVolume(_ context.Context, spec Spec) (string, error) {
+	f.gatewaysCreated++
+	if f.failure == "gateway-volume-create" {
+		return "", errors.New("uncertain gateway volume creation")
+	}
+	return gatewayVolumeName(spec)
+}
+func (f *fakeEngine) VerifyGatewayVolume(context.Context, Spec) error { return nil }
+func (f *fakeEngine) RemoveGatewayVolume(context.Context, Spec) error {
+	f.gatewaysRemoved++
+	if f.failure == "gateway-volume-remove" {
+		return errors.New("gateway volume removal failure")
 	}
 	return nil
 }
@@ -87,13 +103,13 @@ func TestBrokerJournalsBeforeCreateAndForgetsAfterRemove(t *testing.T) {
 	if len(j.forgot) != 0 {
 		t.Fatal("forgot intent before container removal")
 	}
-	if e.volumesCreated != 1 {
-		t.Fatalf("journaled sandbox did not create one upload volume: %d", e.volumesCreated)
+	if e.volumesCreated != 1 || e.gatewaysCreated != 1 {
+		t.Fatalf("journaled sandbox did not create both private volumes: %+v", e)
 	}
 	if err := b.Remove(context.Background(), handle); err != nil {
 		t.Fatal(err)
 	}
-	if e.removed != 1 || e.volumesRemoved != 1 || len(j.forgot) != 1 || j.forgot[0] != j.recorded[0] {
+	if e.removed != 1 || e.volumesRemoved != 1 || e.gatewaysRemoved != 1 || len(j.forgot) != 1 || j.forgot[0] != j.recorded[0] {
 		t.Fatalf("journal lifecycle mismatch: removed=%d, journal=%+v", e.removed, j)
 	}
 }
@@ -113,6 +129,50 @@ func TestBrokerVolumeCreationFailureKeepsRecoveryIntent(t *testing.T) {
 	}
 	if _, err := b.Create(context.Background(), 2); err == nil || e.volumesCreated != 1 {
 		t.Fatal("accepted another sandbox before broker recovery")
+	}
+}
+
+func TestBrokerGatewayVolumeCreationFailureKeepsRecoveryIntent(t *testing.T) {
+	j := &testJournal{}
+	e := &fakeEngine{failure: "gateway-volume-create"}
+	b, err := NewWithJournal(e, testImage, strings.Repeat("f", 32), j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Create(context.Background(), 1); err == nil {
+		t.Fatal("accepted uncertain gateway volume creation")
+	}
+	if e.volumesCreated != 1 || e.gatewaysCreated != 1 || e.created != 0 || len(j.recorded) != 1 || len(j.forgot) != 0 {
+		t.Fatalf("unsafe gateway creation lifecycle: engine=%+v journal=%+v", e, j)
+	}
+	if _, err := b.Create(context.Background(), 2); err == nil || e.gatewaysCreated != 1 {
+		t.Fatal("accepted another sandbox before gateway-volume recovery")
+	}
+}
+
+func TestBrokerRetriesGatewayVolumeRemovalBeforeForgettingIntent(t *testing.T) {
+	j := &testJournal{}
+	e := &fakeEngine{failure: "gateway-volume-remove"}
+	b, err := NewWithJournal(e, testImage, strings.Repeat("f", 32), j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := b.Create(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Remove(context.Background(), handle); err == nil {
+		t.Fatal("accepted failed gateway volume removal")
+	}
+	if e.removed != 1 || e.volumesRemoved != 0 || len(j.forgot) != 0 {
+		t.Fatal("forgot intent or removed upload volume before gateway cleanup")
+	}
+	e.failure = ""
+	if err := b.Remove(context.Background(), handle); err != nil {
+		t.Fatal(err)
+	}
+	if e.removed != 1 || e.gatewaysRemoved != 2 || e.volumesRemoved != 1 || len(j.forgot) != 1 {
+		t.Fatalf("bad gateway cleanup retry: engine=%+v journal=%+v", e, j)
 	}
 }
 

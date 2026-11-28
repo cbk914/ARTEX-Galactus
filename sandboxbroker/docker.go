@@ -280,6 +280,16 @@ func (d *DockerEngine) Create(ctx context.Context, spec Spec) (string, error) {
 			"--tmpfs=/campaign/main:rw,nosuid,nodev,noexec,size=128m,uid=10001,gid=10001,mode=0700",
 			"--mount=type=volume,src="+name+",dst=/campaign/main/uploads,readonly")
 	}
+	if spec.GatewayVolume {
+		name, err := gatewayVolumeName(spec)
+		if err != nil {
+			return "", err
+		}
+		if err := d.VerifyGatewayVolume(ctx, spec); err != nil {
+			return "", err
+		}
+		args = append(args, "--mount=type=volume,src="+name+",dst=/run/artex-gateway,readonly")
+	}
 	args = append(args,
 		"--env=HOME=/campaign", "--env=TMPDIR=/tmp", "--env=XDG_CONFIG_HOME=/campaign/.config",
 		"--env=XDG_CACHE_HOME=/campaign/.cache", "--env=XDG_DATA_HOME=/campaign/.local/share",
@@ -461,6 +471,11 @@ func (d *DockerEngine) verify(ctx context.Context, id string, spec Spec, require
 			return err
 		}
 	}
+	if spec.GatewayVolume {
+		if err := d.VerifyGatewayVolume(ctx, spec); err != nil {
+			return err
+		}
+	}
 	imageOutput, err := d.runner.Run(ctx, "image", "inspect", spec.Image)
 	if err != nil {
 		return err
@@ -492,13 +507,36 @@ func (d *DockerEngine) verify(ctx context.Context, id string, spec Spec, require
 	if _, onlyNone := info.NetworkSettings.Networks["none"]; !onlyNone {
 		return errors.New("sandbox joined an unapproved network")
 	}
+	wantMounts := 0
 	if spec.UploadVolume {
-		name, _ := uploadVolumeName(spec)
-		if len(h.Mounts) != 1 || h.Mounts[0].Type != "volume" || h.Mounts[0].Source != name || h.Mounts[0].Target != "/campaign/main/uploads" || !h.Mounts[0].ReadOnly {
-			return errors.New("sandbox upload mount declaration violates fixed isolation policy")
+		wantMounts++
+	}
+	if spec.GatewayVolume {
+		wantMounts++
+	}
+	if len(h.Mounts) != wantMounts {
+		return errors.New("sandbox has unexpected mount declarations")
+	}
+	declared := make(map[string]bool, len(h.Mounts))
+	for _, mount := range h.Mounts {
+		if mount.Type != "volume" || !mount.ReadOnly || declared[mount.Target] {
+			return errors.New("sandbox mount declaration violates fixed isolation policy")
 		}
-	} else if len(h.Mounts) != 0 {
-		return errors.New("sandbox has unapproved mount declaration")
+		declared[mount.Target] = true
+		switch mount.Target {
+		case "/campaign/main/uploads":
+			name, _ := uploadVolumeName(spec)
+			if !spec.UploadVolume || mount.Source != name {
+				return errors.New("sandbox upload mount declaration violates fixed isolation policy")
+			}
+		case "/run/artex-gateway":
+			name, _ := gatewayVolumeName(spec)
+			if !spec.GatewayVolume || mount.Source != name {
+				return errors.New("sandbox gateway mount declaration violates fixed isolation policy")
+			}
+		default:
+			return errors.New("sandbox has unapproved mount declaration")
+		}
 	}
 	env := make(map[string]string, len(info.Config.Env))
 	for _, entry := range info.Config.Env {
@@ -570,6 +608,7 @@ func (d *DockerEngine) verify(ctx context.Context, id string, spec Spec, require
 		}
 	}
 	uploadMounts := 0
+	gatewayMounts := 0
 	for _, mount := range info.Mounts {
 		if spec.UploadVolume && mount.Destination == "/campaign/main/uploads" {
 			name, _ := uploadVolumeName(spec)
@@ -579,12 +618,23 @@ func (d *DockerEngine) verify(ctx context.Context, id string, spec Spec, require
 			uploadMounts++
 			continue
 		}
+		if spec.GatewayVolume && mount.Destination == "/run/artex-gateway" {
+			name, _ := gatewayVolumeName(spec)
+			if mount.Type != "volume" || mount.Name != name || mount.RW {
+				return errors.New("campaign gateway mount violates fixed isolation policy")
+			}
+			gatewayMounts++
+			continue
+		}
 		if mount.Type != "tmpfs" || (mount.Destination != "/tmp" && mount.Destination != "/campaign" && mount.Destination != "/artifacts" && mount.Destination != "/app/data" && mount.Destination != "/app/keys" && !(spec.UploadVolume && mount.Destination == "/campaign/main")) {
 			return fmt.Errorf("unapproved sandbox mount %q (%s)", mount.Destination, mount.Type)
 		}
 	}
 	if spec.UploadVolume && uploadMounts != 1 {
 		return errors.New("campaign upload mount missing or duplicated")
+	}
+	if spec.GatewayVolume && gatewayMounts != 1 {
+		return errors.New("campaign gateway mount missing or duplicated")
 	}
 	return nil
 }

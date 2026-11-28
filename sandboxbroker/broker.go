@@ -27,6 +27,7 @@ const MaxSandboxLimit = 64
 type Spec struct {
 	Name, Image, Token, Owner string
 	UploadVolume              bool
+	GatewayVolume             bool
 }
 
 // CommandExitError reports a completed sandbox command's nonzero exit status.
@@ -51,6 +52,9 @@ type Engine interface {
 	CreateUploadVolume(context.Context, Spec) (string, error)
 	VerifyUploadVolume(context.Context, Spec) error
 	RemoveUploadVolume(context.Context, Spec) error
+	CreateGatewayVolume(context.Context, Spec) (string, error)
+	VerifyGatewayVolume(context.Context, Spec) error
+	RemoveGatewayVolume(context.Context, Spec) error
 }
 
 // Journal durably records creation intent before Docker can create a sandbox.
@@ -151,7 +155,7 @@ func (b *Broker) Create(ctx context.Context, campaignID int64) (_ string, err er
 	if err != nil {
 		return "", err
 	}
-	spec := Spec{Name: "artex-campaign-" + nameID, Image: b.image, Token: token, Owner: b.owner, UploadVolume: true}
+	spec := Spec{Name: "artex-campaign-" + nameID, Image: b.image, Token: token, Owner: b.owner, UploadVolume: true, GatewayVolume: true}
 	if b.journal != nil {
 		if err := b.journal.Record(spec); err != nil {
 			return "", fmt.Errorf("record sandbox intent: %w", err)
@@ -160,6 +164,10 @@ func (b *Broker) Create(ctx context.Context, campaignID int64) (_ string, err er
 	if _, err := b.engine.CreateUploadVolume(ctx, spec); err != nil {
 		b.creationUnsafe = true
 		return "", fmt.Errorf("create campaign upload volume: %w", err)
+	}
+	if _, err := b.engine.CreateGatewayVolume(ctx, spec); err != nil {
+		b.creationUnsafe = true
+		return "", fmt.Errorf("create campaign gateway volume: %w", err)
 	}
 	container, err := b.engine.Create(ctx, spec)
 	if err != nil {
@@ -176,6 +184,9 @@ func (b *Broker) Create(ctx context.Context, campaignID int64) (_ string, err er
 			if cleanupErr := b.engine.Remove(cleanupCtx, container); cleanupErr != nil {
 				b.creationUnsafe = true
 				err = errors.Join(err, fmt.Errorf("remove failed sandbox %s: %w", container, cleanupErr))
+			} else if cleanupErr := b.engine.RemoveGatewayVolume(cleanupCtx, spec); cleanupErr != nil {
+				b.creationUnsafe = true
+				err = errors.Join(err, fmt.Errorf("remove failed gateway volume: %w", cleanupErr))
 			} else if cleanupErr := b.engine.RemoveUploadVolume(cleanupCtx, spec); cleanupErr != nil {
 				b.creationUnsafe = true
 				err = errors.Join(err, fmt.Errorf("remove failed upload volume: %w", cleanupErr))
@@ -215,6 +226,10 @@ func (b *Broker) Remove(ctx context.Context, handle string) error {
 			return fmt.Errorf("remove sandbox: %w", err)
 		}
 		s.containerRemoved = true
+	}
+	if err := b.engine.RemoveGatewayVolume(ctx, s.spec); err != nil {
+		s.poisoned = true
+		return fmt.Errorf("remove campaign gateway volume: %w", err)
 	}
 	if err := b.engine.RemoveUploadVolume(ctx, s.spec); err != nil {
 		s.poisoned = true
@@ -282,6 +297,9 @@ func (b *Broker) retireLocked(handle string, s *sandbox) error {
 			return fmt.Errorf("retire unsafe sandbox: %w", err)
 		}
 		s.containerRemoved = true
+	}
+	if err := b.engine.RemoveGatewayVolume(cleanupCtx, s.spec); err != nil {
+		return fmt.Errorf("retire unsafe sandbox gateway volume: %w", err)
 	}
 	if err := b.engine.RemoveUploadVolume(cleanupCtx, s.spec); err != nil {
 		return fmt.Errorf("retire unsafe sandbox upload volume: %w", err)

@@ -126,6 +126,135 @@ func TestRecoverRecordedRemovesOrphanedOwnedUploadVolume(t *testing.T) {
 	}
 }
 
+func TestRecoverRecordedRemovesOrphanedOwnedGatewayVolume(t *testing.T) {
+	j, spec := journalFixture(t)
+	spec.GatewayVolume = true
+	if err := j.Record(spec); err != nil {
+		t.Fatal(err)
+	}
+	name, _ := gatewayVolumeName(spec)
+	r := &recordingRunner{responses: map[string][]byte{
+		"ps":             nil,
+		"volume ls":      []byte(name + "\n"),
+		"volume inspect": gatewayVolumeInspect(t, spec, map[string]string{ownershipLabel: spec.Token, ownerLabel: spec.Owner}),
+	}}
+	d := &DockerEngine{runner: r}
+	if err := d.RecoverRecorded(context.Background(), j, testImage); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := j.Entries()
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("orphan gateway intent remains: %v %v", entries, err)
+	}
+	removed := false
+	for _, call := range r.calls {
+		if len(call) == 3 && call[0] == "volume" && call[1] == "rm" && call[2] == name {
+			removed = true
+		}
+	}
+	if !removed {
+		t.Fatalf("owned gateway volume was not removed: %v", r.calls)
+	}
+}
+
+func TestRecoverRecordedPreservesForeignGatewayVolume(t *testing.T) {
+	j, spec := journalFixture(t)
+	spec.GatewayVolume = true
+	if err := j.Record(spec); err != nil {
+		t.Fatal(err)
+	}
+	name, _ := gatewayVolumeName(spec)
+	r := &recordingRunner{responses: map[string][]byte{
+		"ps":             nil,
+		"volume ls":      []byte(name + "\n"),
+		"volume inspect": gatewayVolumeInspect(t, spec, map[string]string{ownershipLabel: strings.Repeat("f", 64), ownerLabel: spec.Owner}),
+	}}
+	d := &DockerEngine{runner: r}
+	if err := d.RecoverRecorded(context.Background(), j, testImage); err == nil {
+		t.Fatal("forgot intent for foreign gateway volume")
+	}
+	entries, err := j.Entries()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("lost recovery intent: %v %v", entries, err)
+	}
+	for _, call := range r.calls {
+		if len(call) > 1 && call[0] == "volume" && call[1] == "rm" {
+			t.Fatalf("removed foreign gateway volume: %v", call)
+		}
+	}
+}
+
+func TestRecoverRecordedPreservesForeignGatewayHelper(t *testing.T) {
+	j, spec := journalFixture(t)
+	spec.GatewayVolume = true
+	if err := j.Record(spec); err != nil {
+		t.Fatal(err)
+	}
+	helper, _ := gatewayHelperName(spec)
+	id := strings.Repeat("d", 64)
+	r := &recordingRunner{responses: map[string][]byte{
+		"ps gateway helper": []byte(id + "\n"),
+		"inspect": jsonArray(t, map[string]any{
+			"Id": id, "Name": "/" + helper,
+			"Config": map[string]any{"Labels": map[string]string{ownershipLabel: strings.Repeat("f", 64), ownerLabel: spec.Owner, gatewayHelperLabel: "gateway-seed"}},
+		}),
+	}}
+	d := &DockerEngine{runner: r}
+	if err := d.RecoverRecorded(context.Background(), j, testImage); err == nil {
+		t.Fatal("removed or ignored foreign gateway helper")
+	}
+	entries, err := j.Entries()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("lost recovery intent: %v %v", entries, err)
+	}
+	for _, call := range r.calls {
+		if call[0] == "rm" {
+			t.Fatalf("removed foreign helper: %v", call)
+		}
+	}
+}
+
+func TestRecoverRecordedRemovesOwnedGatewayHelperBeforeVolume(t *testing.T) {
+	j, spec := journalFixture(t)
+	spec.GatewayVolume = true
+	if err := j.Record(spec); err != nil {
+		t.Fatal(err)
+	}
+	helper, _ := gatewayHelperName(spec)
+	volume, _ := gatewayVolumeName(spec)
+	id := strings.Repeat("d", 64)
+	r := &recordingRunner{responses: map[string][]byte{
+		"ps gateway helper": []byte(id + "\n"),
+		"ps":                nil,
+		"inspect": jsonArray(t, map[string]any{
+			"Id": id, "Name": "/" + helper,
+			"Config": map[string]any{"Labels": map[string]string{ownershipLabel: spec.Token, ownerLabel: spec.Owner, gatewayHelperLabel: "gateway-seed"}},
+		}),
+		"volume ls":      []byte(volume + "\n"),
+		"volume inspect": gatewayVolumeInspect(t, spec, map[string]string{ownershipLabel: spec.Token, ownerLabel: spec.Owner}),
+	}}
+	d := &DockerEngine{runner: r}
+	if err := d.RecoverRecorded(context.Background(), j, testImage); err != nil {
+		t.Fatal(err)
+	}
+	var helperRemoved, volumeRemoved int
+	for i, call := range r.calls {
+		if call[0] == "rm" && call[len(call)-1] == id {
+			helperRemoved = i + 1
+		}
+		if len(call) == 3 && call[0] == "volume" && call[1] == "rm" && call[2] == volume {
+			volumeRemoved = i + 1
+		}
+	}
+	if helperRemoved == 0 || volumeRemoved <= helperRemoved {
+		t.Fatalf("gateway helper must be removed before its volume: %v", r.calls)
+	}
+	entries, err := j.Entries()
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("recovered gateway resources retained intent: %v %v", entries, err)
+	}
+}
+
 func TestRecoverRecordedPreservesForeignUploadVolume(t *testing.T) {
 	j, spec := journalFixture(t)
 	spec.UploadVolume = true

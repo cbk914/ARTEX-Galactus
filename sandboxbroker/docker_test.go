@@ -45,6 +45,11 @@ func (r *recordingRunner) Run(_ context.Context, args ...string) ([]byte, error)
 					output = scoped
 				}
 			}
+			if strings.HasPrefix(arg, "--filter=name=^/artex-gateway-seed-") {
+				if scoped, ok := r.responses["ps gateway helper"]; ok {
+					output = scoped
+				}
+			}
 		}
 	}
 	if len(args) > 1 {
@@ -166,6 +171,74 @@ func TestDockerCreateMountsOnlyAttestedReadOnlyUploadVolume(t *testing.T) {
 	}
 	if len(r.calls) != 2 || !contains(r.calls[1], "--mount=type=volume,src="+name+",dst=/campaign/main/uploads,readonly") || !contains(r.calls[1], "--tmpfs=/campaign/main:rw,nosuid,nodev,noexec,size=128m,uid=10001,gid=10001,mode=0700") {
 		t.Fatalf("missing verified read-only upload mount: %v", r.calls)
+	}
+}
+
+func TestDockerCreateMountsOnlyAttestedReadOnlyGatewayVolume(t *testing.T) {
+	spec := gatewayVolumeSpec()
+	name, _ := gatewayVolumeName(spec)
+	id := strings.Repeat("e", 64)
+	r := &recordingRunner{responses: map[string][]byte{
+		"volume inspect": gatewayVolumeInspect(t, spec, map[string]string{ownershipLabel: spec.Token, ownerLabel: spec.Owner}),
+		"create":         []byte(id + "\n"),
+	}}
+	d := &DockerEngine{runner: r}
+	got, err := d.Create(context.Background(), spec)
+	if err != nil || got != id {
+		t.Fatalf("create with gateway mount = %q, %v", got, err)
+	}
+	if len(r.calls) != 2 || !contains(r.calls[1], "--mount=type=volume,src="+name+",dst=/run/artex-gateway,readonly") || !contains(r.calls[1], "--network=none") {
+		t.Fatalf("missing verified gateway mount or networkless sandbox: %v", r.calls)
+	}
+}
+
+func TestDockerVerifyRejectsGatewayMountSubstitution(t *testing.T) {
+	spec := gatewayVolumeSpec()
+	name, _ := gatewayVolumeName(spec)
+	id := strings.Repeat("b", 64)
+	mount := map[string]any{"Type": "volume", "Name": name, "Destination": "/run/artex-gateway", "RW": false}
+	declaration := map[string]any{"Type": "volume", "Source": name, "Target": "/run/artex-gateway", "ReadOnly": true}
+	base := map[string]any{
+		"Id": id, "Name": "/" + spec.Name, "Image": testImage,
+		"State":  map[string]any{"Running": true},
+		"Config": map[string]any{"User": sandboxUser, "Labels": map[string]string{ownershipLabel: spec.Token, ownerLabel: spec.Owner}, "Env": reviewedSandboxEnv()},
+		"HostConfig": map[string]any{"NetworkMode": "none", "ReadonlyRootfs": true, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges:true"}, "Memory": memoryLimit, "MemorySwap": memoryLimit, "PidsLimit": pidLimit, "NanoCpus": nanoCPUs,
+			"Tmpfs":  map[string]string{"/tmp": "rw,nosuid,nodev,noexec,size=64m,uid=10001,gid=10001,mode=0700", "/campaign": "rw,nosuid,nodev,noexec,size=128m,uid=10001,gid=10001,mode=0700", "/artifacts": "rw,nosuid,nodev,noexec,size=64m,uid=0,gid=0,mode=0755", "/app/data": "rw,nosuid,nodev,noexec,size=1m,uid=10001,gid=10001,mode=0700", "/app/keys": "rw,nosuid,nodev,noexec,size=1m,uid=10001,gid=10001,mode=0700"},
+			"Mounts": []any{declaration}},
+		"Mounts":          []any{mount},
+		"NetworkSettings": map[string]any{"Networks": map[string]any{"none": map[string]any{}}},
+	}
+	r := &recordingRunner{responses: map[string][]byte{
+		"image":          jsonArray(t, map[string]any{"Id": testImage, "Config": map[string]any{"Env": reviewedImageEnv()}}),
+		"volume inspect": gatewayVolumeInspect(t, spec, map[string]string{ownershipLabel: spec.Token, ownerLabel: spec.Owner}),
+		"inspect":        jsonArray(t, base),
+	}}
+	d := &DockerEngine{runner: r}
+	if err := d.Verify(context.Background(), id, spec); err != nil {
+		t.Fatalf("valid gateway mount rejected: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		field string
+		value any
+	}{
+		{"writable effective mount", "RW", true},
+		{"foreign effective mount", "Name", "foreign-volume"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := mount[tc.field]
+			mount[tc.field] = tc.value
+			r.responses["inspect"] = jsonArray(t, base)
+			if err := d.Verify(context.Background(), id, spec); err == nil {
+				t.Fatal("accepted substituted gateway mount")
+			}
+			mount[tc.field] = previous
+		})
+	}
+	declaration["ReadOnly"] = false
+	r.responses["inspect"] = jsonArray(t, base)
+	if err := d.Verify(context.Background(), id, spec); err == nil {
+		t.Fatal("accepted writable gateway mount declaration")
 	}
 }
 
