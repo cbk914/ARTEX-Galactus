@@ -7,7 +7,7 @@ Updated: 2026-11-28. Branch: `codex/galactus-integration` at security baseline `
 | G-001 baseline/provenance | P0 | In progress | None | Fork renamed; exact reference pins and licenses recorded; merge-tree found three conflicts | Complete inventory and make local commit |
 | Fork main reconciliation | P0 | Pending | G-001 | Main and security branch each 122 commits ahead of merge base; trial merge aborted after discovering incompatible migration 15 identities | Design an upgrade path for both migration-15 lineages, then resolve three content conflicts and run tests |
 | G-026 telemetry/privacy | P0 | Blocked from enablement | License and source audit | Slither MCP `METRICS.md` confirms opt-out Sentry events; no integration installed | Audit dependencies, remove telemetry in packaged source, prove network denial |
-| G-002 license/SBOM | P0 | In progress | Pins | Root license checks only | File/dependency audit and SBOM |
+| G-002 license/SBOM | P0 | In progress | Pins | Root license checks; existing source-only CycloneDX SBOM found at `docs/security/sbom/source-2026-11-27.cdx.json` | File/dependency audit and SBOM |
 | ARTEX-001 / ARTEX-005 | P0 | Open in security backlog | Existing remediation branch | `docs/security/REGRESSION-MATRIX.md` | Complete without weakening isolation |
 | Reporting, browser, MCP ports | Later | Not started | G-001, G-002, G-026, reconciliation | Pro and MoLeft targeted source files inspected | Select and implement focused feature |
 
