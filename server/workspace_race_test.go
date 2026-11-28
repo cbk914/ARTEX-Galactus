@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -213,6 +215,63 @@ func TestWorkspaceOverwriteDoesNotMutateOutsideHardlink(t *testing.T) {
 	}
 }
 
+func TestWorkspaceReadAndDownloadRejectOutsideHardlink(t *testing.T) {
+	testWorkspaceReadAndDownloadRejectOutsideHardlink(t, t.TempDir())
+}
+
+func testWorkspaceReadAndDownloadRejectOutsideHardlink(t *testing.T, base string) {
+	t.Helper()
+	root := filepath.Join(base, "workspace")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "private.txt")
+	if err := os.WriteFile(outside, []byte("PRIVATE_SENTINEL"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outside, filepath.Join(root, "linked.txt")); err != nil {
+		t.Skipf("hardlinks unavailable: %v", err)
+	}
+	outsideInfo, outsideErr := os.Stat(outside)
+	linkedInfo, linkedErr := os.Stat(filepath.Join(root, "linked.txt"))
+	if outsideErr != nil || linkedErr != nil || !os.SameFile(outsideInfo, linkedInfo) {
+		t.Fatalf("fixture is not one hardlinked inode: outside=%v linked=%v", outsideErr, linkedErr)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ordinary.txt"), []byte("ordinary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ordinary, err := os.Open(filepath.Join(root, "ordinary.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ordinaryErr := workspaceFileLinkCount(ordinary)
+	ordinary.Close()
+	s := newTestWorkspaceServer(root)
+	for _, tc := range []struct {
+		name string
+		path string
+		run  func(http.ResponseWriter, *http.Request)
+	}{
+		{"read", "/api/workspace/read?path=workspace/", s.wsRead},
+		{"download", "/api/workspace/download?path=workspace/", s.wsDownload},
+	} {
+		blocked := httptest.NewRecorder()
+		tc.run(blocked, httptest.NewRequest("GET", tc.path+"linked.txt", nil))
+		if blocked.Code == 200 || strings.Contains(blocked.Body.String(), "PRIVATE_SENTINEL") {
+			t.Fatalf("%s exposed a hardlinked private file: status=%d body=%q", tc.name, blocked.Code, blocked.Body.String())
+		}
+		allowed := httptest.NewRecorder()
+		tc.run(allowed, httptest.NewRequest("GET", tc.path+"ordinary.txt", nil))
+		if ordinaryErr == nil {
+			if allowed.Code != 200 || !strings.Contains(allowed.Body.String(), "ordinary") {
+				t.Fatalf("%s rejected an ordinary file: status=%d body=%q", tc.name, allowed.Code, allowed.Body.String())
+			}
+		} else if allowed.Code == 200 {
+			t.Fatalf("%s read from a volume with unreliable link information", tc.name)
+		}
+	}
+}
+
 func TestWorkspaceMkdirParentSwapCannotEscape(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, "workspace")
@@ -296,8 +355,18 @@ func TestWorkspaceUploadParentSwapCannotEscape(t *testing.T) {
 
 func TestWorkspaceDownloadRangeStillWorks(t *testing.T) {
 	root := newWorkspaceTestDir(t)
-	if err := os.WriteFile(filepath.Join(root, "note.txt"), []byte("abcdef"), 0o600); err != nil {
+	note := filepath.Join(root, "note.txt")
+	if err := os.WriteFile(note, []byte("abcdef"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	f, err := os.Open(note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, linkErr := workspaceFileLinkCount(f)
+	f.Close()
+	if linkErr != nil {
+		t.Skipf("workspace reads are unavailable on this volume: %v", linkErr)
 	}
 	s := newTestWorkspaceServer(root)
 	r := httptest.NewRequest("GET", "/api/workspace/download?path=workspace/note.txt", nil)

@@ -214,7 +214,25 @@ func openWorkspaceResolved(cp confinedPath) (*os.File, error) {
 		return nil, err
 	}
 	defer root.Close()
-	return openWorkspaceCandidate(root, rel)
+	f, err := openWorkspaceCandidate(root, rel)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if info.Mode().IsRegular() {
+		// The filesystem cannot enumerate every name of an inode. A second
+		// link could be outside the approved workspace roots.
+		links, err := workspaceFileLinkCount(f)
+		if err != nil || links != 1 {
+			f.Close()
+			return nil, fmt.Errorf("workspace file link count is not private: %w", errPathEscape)
+		}
+	}
+	return f, nil
 }
 
 func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
