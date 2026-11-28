@@ -90,13 +90,15 @@ func TestLegacySSEClientDiscoverAndCall(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	c, err := NewSSE(ctx, "test", srv.URL+"/sse", map[string]string{"Authorization ": "Bearer test"}, false)
+	initCtx, cancelInit := context.WithTimeout(context.Background(), 5*time.Second)
+	c, err := NewSSE(initCtx, "test", srv.URL+"/sse", map[string]string{"Authorization ": "Bearer test"}, false)
+	cancelInit()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	tools, err := c.Tools(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -185,6 +187,44 @@ func TestReadSSEEndpointSameOrigin(t *testing.T) {
 		if got, err := read(line); err == nil {
 			t.Errorf("%q: accepted as %q, want a refusal", line, got)
 		}
+	}
+}
+
+func TestReadSSEEndpointRejectsOversizedLine(t *testing.T) {
+	base, err := url.Parse("http://mcp.example.test/sse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := "data: /message?padding=" + strings.Repeat("a", mcpMaxRPCBytes) + "\n"
+	if _, err := readSSEEndpoint(bufio.NewReader(strings.NewReader(stream)), base); err == nil {
+		t.Fatal("accepted an oversized SSE endpoint line")
+	}
+}
+
+func TestLegacySSELineRejectsOversizedComment(t *testing.T) {
+	stream := ":" + strings.Repeat("x", mcpMaxRPCBytes) + "\n"
+	if _, err := readLimitedLine(bufio.NewReader(strings.NewReader(stream)), mcpMaxRPCBytes); err == nil {
+		t.Fatal("accepted an oversized SSE comment line")
+	}
+}
+
+func TestLegacySSEEndpointWaitHonorsContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, ": waiting for endpoint\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if c, err := NewSSE(ctx, "test", srv.URL, nil, false); err == nil {
+		_ = c.Close()
+		t.Fatal("accepted a stream without an endpoint")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("endpoint wait ignored context deadline: %s", elapsed)
 	}
 }
 

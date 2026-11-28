@@ -216,6 +216,18 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
 	streamCtx, cancel := context.WithCancel(context.Background())
+	// The caller's context bounds endpoint discovery. Once discovered, the SSE
+	// stream must survive that context so later tool calls can reuse it.
+	var handshakeMu sync.Mutex
+	handshakeDone := false
+	stopOnCancel := context.AfterFunc(ctx, func() {
+		handshakeMu.Lock()
+		defer handshakeMu.Unlock()
+		if !handshakeDone {
+			cancel()
+		}
+	})
+	defer stopOnCancel()
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, sseURL, nil)
 	if err != nil {
 		cancel()
@@ -228,6 +240,9 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	resp, err := hc.Do(req)
 	if err != nil {
 		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -240,8 +255,20 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	if err != nil {
 		resp.Body.Close()
 		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
+	handshakeMu.Lock()
+	if err := ctx.Err(); err != nil {
+		handshakeMu.Unlock()
+		resp.Body.Close()
+		cancel()
+		return nil, err
+	}
+	handshakeDone = true
+	handshakeMu.Unlock()
 	c := &Client{
 		server:       server,
 		url:          sseURL,
