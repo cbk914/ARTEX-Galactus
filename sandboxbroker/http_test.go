@@ -135,6 +135,12 @@ func TestBrokerHTTPBoundCreateReusesOnlyMatchingBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding := strings.Repeat("a", 64)
+	lookup := func(token string) *httptest.ResponseRecorder {
+		return brokerRequest(t, handler, http.MethodPost, "/v1/sandboxes/lookup", fmt.Sprintf(`{"campaign_id":42,"binding":%q}`, token))
+	}
+	if got := lookup(binding); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"found":false`) || engine.created != 0 {
+		t.Fatalf("empty lookup created sandbox: status=%d body=%q", got.Code, got.Body.String())
+	}
 	create := func(token string) *httptest.ResponseRecorder {
 		return brokerRequest(t, handler, http.MethodPost, "/v1/sandboxes", fmt.Sprintf(`{"campaign_id":42,"binding":%q}`, token))
 	}
@@ -149,6 +155,15 @@ func TestBrokerHTTPBoundCreateReusesOnlyMatchingBinding(t *testing.T) {
 	}
 	if first.Code != http.StatusCreated || second.Code != http.StatusCreated || firstResult.Handle == "" || firstResult.Handle != secondResult.Handle || !firstResult.Created || secondResult.Created || engine.created != 1 {
 		t.Fatalf("bound create: first=%d second=%d created=%d", first.Code, second.Code, engine.created)
+	}
+	if got := lookup(binding); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), firstResult.Handle) || !strings.Contains(got.Body.String(), `"found":true`) {
+		t.Fatalf("matching lookup: status=%d body=%q", got.Code, got.Body.String())
+	}
+	if got := lookup(strings.Repeat("b", 64)); got.Code != http.StatusServiceUnavailable || strings.Contains(got.Body.String(), firstResult.Handle) {
+		t.Fatalf("foreign lookup exposed handle: status=%d body=%q", got.Code, got.Body.String())
+	}
+	if got := lookup("bad"); got.Code != http.StatusBadRequest {
+		t.Fatalf("malformed lookup status=%d", got.Code)
 	}
 	if got := create(strings.Repeat("b", 64)); got.Code != http.StatusServiceUnavailable || engine.created != 1 {
 		t.Fatalf("foreign binding: status=%d created=%d", got.Code, engine.created)
@@ -180,9 +195,18 @@ func TestBrokerClientBoundCreateRoundTrip(t *testing.T) {
 	}
 	client := &Client{http: &http.Client{Transport: brokerHandlerTransport{handler: handler}}}
 	binding := strings.Repeat("a", 64)
+	if handle, found, err := client.LookupBound(context.Background(), 42, binding); err != nil || found || handle != "" {
+		t.Fatalf("client empty lookup: handle=%q found=%v err=%v", handle, found, err)
+	}
 	first, created, err := client.CreateBound(context.Background(), 42, binding)
 	if err != nil || !created {
 		t.Fatalf("client initial bound create: created=%v err=%v", created, err)
+	}
+	if handle, found, err := client.LookupBound(context.Background(), 42, binding); err != nil || !found || handle != first {
+		t.Fatalf("client matching lookup: handle=%q found=%v err=%v", handle, found, err)
+	}
+	if _, _, err := client.LookupBound(context.Background(), 42, strings.Repeat("b", 64)); err == nil || strings.Contains(err.Error(), first) {
+		t.Fatalf("client foreign lookup response=%v", err)
 	}
 	second, fresh, err := client.CreateBound(context.Background(), 42, binding)
 	if err != nil || fresh || second != first || engine.created != 1 {

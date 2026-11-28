@@ -64,6 +64,30 @@ func newHTTPHandler(broker *Broker) (http.Handler, error) {
 			Created bool   `json:"created"`
 		}{handle, created})
 	})
+	mux.HandleFunc("POST /v1/sandboxes/lookup", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			CampaignID int64  `json:"campaign_id"`
+			Binding    string `json:"binding"`
+		}
+		if !decodeBrokerRequest(w, r, &input) {
+			return
+		}
+		if input.CampaignID <= 0 || !ownershipToken.MatchString(input.Binding) {
+			writeBrokerError(w, http.StatusBadRequest, "invalid sandbox lookup")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		handle, found, err := broker.LookupBound(ctx, input.CampaignID, input.Binding)
+		if err != nil {
+			writeBrokerError(w, http.StatusServiceUnavailable, "sandbox unavailable")
+			return
+		}
+		writeBrokerJSON(w, http.StatusOK, struct {
+			Handle string `json:"handle"`
+			Found  bool   `json:"found"`
+		}{handle, found})
+	})
 	mux.HandleFunc("POST /v1/sandboxes/{handle}/run", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			Command string `json:"command"`

@@ -72,6 +72,27 @@ func (c *Client) CreateBound(ctx context.Context, campaignID int64, binding stri
 	return c.create(ctx, campaignID, binding)
 }
 
+func (c *Client) LookupBound(ctx context.Context, campaignID int64, binding string) (string, bool, error) {
+	if campaignID <= 0 || !ownershipToken.MatchString(binding) {
+		return "", false, errors.New("invalid sandbox lookup")
+	}
+	data, err := c.request(ctx, http.MethodPost, "/v1/sandboxes/lookup", struct {
+		CampaignID int64  `json:"campaign_id"`
+		Binding    string `json:"binding"`
+	}{campaignID, binding}, http.StatusOK)
+	if err != nil {
+		return "", false, err
+	}
+	var result struct {
+		Handle string `json:"handle"`
+		Found  *bool  `json:"found"`
+	}
+	if json.Unmarshal(data, &result) != nil || result.Found == nil || (*result.Found && !ownershipToken.MatchString(result.Handle)) || (!*result.Found && result.Handle != "") {
+		return "", false, errors.New("broker returned invalid sandbox lookup")
+	}
+	return result.Handle, *result.Found, nil
+}
+
 func (c *Client) create(ctx context.Context, campaignID int64, binding string) (string, bool, error) {
 	if campaignID <= 0 {
 		return "", false, errors.New("invalid campaign ID")

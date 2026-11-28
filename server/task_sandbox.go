@@ -25,6 +25,7 @@ import (
 // Its opaque handles must not be returned to a model or accepted from a request.
 type taskSandboxBackend interface {
 	CreateBound(context.Context, int64, string) (string, bool, error)
+	LookupBound(context.Context, int64, string) (string, bool, error)
 	Run(context.Context, string, string) (string, error)
 	RunInput(context.Context, string, string, []byte) (string, error)
 	PutArtifact(context.Context, string, string, []byte) (string, error)
@@ -38,6 +39,7 @@ var _ agent.TaskOutputStorer = (*taskSandboxController)(nil)
 
 type taskSandboxStore interface {
 	GetTask(int64) (*db.Task, error)
+	ListTasks() ([]*db.Task, error)
 }
 
 type taskSandboxEntry struct {
@@ -97,6 +99,42 @@ func (s *Server) newTaskSandboxController(broker taskSandboxBackend) (*taskSandb
 		}
 		return func() { s.engine.decInflight(id) }, true
 	}, s.jwtKey)
+}
+
+// reconcileTerminalAtStartup frees sandboxes left behind by an ARTEX-only
+// crash before task runtimes or other startup workers can use the broker. It
+// never creates a sandbox and requires the original task/exploration binding.
+// Deleted task rows cannot be recovered this way and remain a broker-owned
+// cleanup responsibility.
+func (c *taskSandboxController) reconcileTerminalAtStartup(ctx context.Context) error {
+	rows, err := c.store.ListTasks()
+	if err != nil {
+		return fmt.Errorf("list tasks for sandbox reconciliation: %w", err)
+	}
+	for _, row := range rows {
+		if row == nil || row.ID <= 0 || row.ExplorationID <= 0 || !db.IsTerminal(row.Status) {
+			continue
+		}
+		binding := c.bindingToken(agent.RunInfo{TaskID: row.ID, ExplorationID: row.ExplorationID})
+		handle, found, err := c.broker.LookupBound(ctx, row.ID, binding)
+		if err != nil {
+			return fmt.Errorf("look up terminal task sandbox: %w", err)
+		}
+		if !found {
+			continue
+		}
+		current, err := c.store.GetTask(row.ID)
+		if err != nil {
+			return fmt.Errorf("recheck terminal task sandbox: %w", err)
+		}
+		if current != nil && (current.ExplorationID != row.ExplorationID || !db.IsTerminal(current.Status)) {
+			continue
+		}
+		if err := c.broker.Remove(ctx, handle); err != nil {
+			return fmt.Errorf("retire recovered terminal task sandbox: %w", err)
+		}
+	}
+	return nil
 }
 
 // BeginInteractive pins a human main-agent turn to one task and exploration.

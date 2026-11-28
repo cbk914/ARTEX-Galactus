@@ -34,6 +34,20 @@ func (s *sandboxTaskStore) GetTask(id int64) (*db.Task, error) {
 	return nil, nil
 }
 
+func (s *sandboxTaskStore) ListTasks() ([]*db.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return nil, s.err
+	}
+	var rows []*db.Task
+	for _, row := range s.rows {
+		copy := *row
+		rows = append(rows, &copy)
+	}
+	return rows, nil
+}
+
 type sandboxBackendRecorder struct {
 	mu          sync.Mutex
 	created     map[int64]int
@@ -82,6 +96,34 @@ func (b *boundBackendRecorder) CreateBound(ctx context.Context, id int64, bindin
 	return handle, true, nil
 }
 
+func (b *boundBackendRecorder) LookupBound(_ context.Context, id int64, binding string) (string, bool, error) {
+	b.boundMu.Lock()
+	defer b.boundMu.Unlock()
+	handle := b.handles[id]
+	if handle == "" {
+		return "", false, nil
+	}
+	if b.bindings[id] != binding {
+		return "", false, errors.New("campaign binding changed")
+	}
+	return handle, true, nil
+}
+
+func (b *boundBackendRecorder) Remove(ctx context.Context, handle string) error {
+	if err := b.sandboxBackendRecorder.Remove(ctx, handle); err != nil {
+		return err
+	}
+	b.boundMu.Lock()
+	defer b.boundMu.Unlock()
+	for id, owned := range b.handles {
+		if owned == handle {
+			delete(b.handles, id)
+			delete(b.bindings, id)
+		}
+	}
+	return nil
+}
+
 func (b *sandboxFileBackend) RunInput(_ context.Context, handle, command string, input []byte) (string, error) {
 	if command != "mkdir -p /campaign/main && cd /campaign/main && /bin/sh -c '/app/artex __artex-sandbox-filetool'" || handle != "handle-7" {
 		return "", errors.New("unexpected sandbox file command")
@@ -107,6 +149,10 @@ func (b *sandboxBackendRecorder) Create(_ context.Context, id int64) (string, er
 func (b *sandboxBackendRecorder) CreateBound(ctx context.Context, id int64, _ string) (string, bool, error) {
 	handle, err := b.Create(ctx, id)
 	return handle, err == nil, err
+}
+
+func (b *sandboxBackendRecorder) LookupBound(context.Context, int64, string) (string, bool, error) {
+	return "", false, nil
 }
 
 func (b *sandboxBackendRecorder) Run(_ context.Context, handle, command string) (string, error) {
@@ -261,6 +307,75 @@ func TestTaskSandboxRebindsAfterControllerRestartOnlyForSameAuthority(t *testing
 	}
 	if _, err := differentExploration.Run(context.Background(), agent.RunInfo{TaskID: 7, ExplorationID: 71}, "wrong exploration"); err == nil {
 		t.Fatal("different exploration recovered the sandbox")
+	}
+}
+
+func TestTaskSandboxStartupReconcilesOnlyBoundTerminalTasks(t *testing.T) {
+	store := &sandboxTaskStore{rows: map[int64]*db.Task{
+		7: {ID: 7, ExplorationID: 70, Status: "running"},
+		8: {ID: 8, ExplorationID: 80, Status: "running"},
+	}}
+	backend := &boundBackendRecorder{
+		sandboxBackendRecorder: &sandboxBackendRecorder{created: make(map[int64]int)},
+		bindings:               make(map[int64]string),
+		handles:                make(map[int64]string),
+	}
+	admit := func(string) (func(), bool) { return func() {}, true }
+	key := []byte(strings.Repeat("k", 32))
+	first, err := newTaskSandboxController(store, backend, admit, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, info := range []agent.RunInfo{{TaskID: 7, ExplorationID: 70}, {TaskID: 8, ExplorationID: 80}} {
+		if _, err := first.Run(context.Background(), info, "before restart"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.mu.Lock()
+	store.rows[7].Status = "done"
+	store.mu.Unlock()
+	wrongKey, err := newTaskSandboxController(store, backend, admit, []byte(strings.Repeat("z", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wrongKey.reconcileTerminalAtStartup(context.Background()); err == nil {
+		t.Fatal("changed durable key retired a terminal sandbox")
+	}
+	backend.sandboxBackendRecorder.mu.Lock()
+	if len(backend.removed) != 0 {
+		t.Fatal("changed durable key removed a sandbox")
+	}
+	backend.sandboxBackendRecorder.mu.Unlock()
+	restarted, err := newTaskSandboxController(store, backend, admit, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.sandboxBackendRecorder.mu.Lock()
+	backend.removeFail = true
+	backend.sandboxBackendRecorder.mu.Unlock()
+	if err := restarted.reconcileTerminalAtStartup(context.Background()); err == nil {
+		t.Fatal("startup accepted failed terminal sandbox removal")
+	}
+	backend.sandboxBackendRecorder.mu.Lock()
+	backend.removeFail = false
+	backend.sandboxBackendRecorder.mu.Unlock()
+	if err := restarted.reconcileTerminalAtStartup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	backend.sandboxBackendRecorder.mu.Lock()
+	removed := append([]string(nil), backend.removed...)
+	backend.sandboxBackendRecorder.mu.Unlock()
+	if len(removed) != 1 || removed[0] != "handle-7" {
+		t.Fatalf("startup retired wrong sandboxes: %v", removed)
+	}
+	if _, err := restarted.Run(context.Background(), agent.RunInfo{TaskID: 8, ExplorationID: 80}, "after restart"); err != nil {
+		t.Fatalf("active task could not rebind: %v", err)
+	}
+	backend.sandboxBackendRecorder.mu.Lock()
+	created := backend.created[8]
+	backend.sandboxBackendRecorder.mu.Unlock()
+	if created != 1 {
+		t.Fatalf("active sandbox recreated %d times", created)
 	}
 }
 

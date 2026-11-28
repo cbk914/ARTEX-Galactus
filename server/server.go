@@ -262,6 +262,12 @@ func newServer(ctx context.Context, m *Manager, skillDir, dataDir, keyDir string
 			return nil, err
 		}
 		s.taskSandboxes = controller
+		reconcileCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err = controller.reconcileTerminalAtStartup(reconcileCtx)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
 	}
 	s.initSetupToken()
 	s.loadPasswordVersion()

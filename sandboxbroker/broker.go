@@ -168,6 +168,35 @@ func (b *Broker) CreateBound(ctx context.Context, campaignID int64, binding stri
 	return handle, created, err
 }
 
+// LookupBound finds an existing sandbox without creating one. A caller must
+// prove the original binding before receiving its handle.
+func (b *Broker) LookupBound(ctx context.Context, campaignID int64, binding string) (string, bool, error) {
+	if campaignID <= 0 || !ownershipToken.MatchString(binding) {
+		return "", false, errors.New("invalid sandbox lookup")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.creationUnsafe {
+		return "", false, errors.New("sandbox lookup requires broker recovery")
+	}
+	handle, exists := b.byCampaign[campaignID]
+	if !exists {
+		return "", false, nil
+	}
+	owned := b.byHandle[handle]
+	if owned == nil {
+		return "", false, errors.New("sandbox registry is inconsistent")
+	}
+	want := sha256.Sum256([]byte(binding))
+	if subtle.ConstantTimeCompare(want[:], owned.bindingHash[:]) != 1 {
+		return "", false, errors.New("sandbox binding denied")
+	}
+	return handle, true, nil
+}
+
 func (b *Broker) create(ctx context.Context, campaignID int64, binding string, created *bool) (_ string, err error) {
 	if campaignID <= 0 {
 		return "", errors.New("invalid campaign ID")

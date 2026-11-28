@@ -342,9 +342,18 @@ func TestBrokerBoundCreateReusesOnlyMatchingCampaign(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding := strings.Repeat("a", 64)
+	if handle, found, err := broker.LookupBound(context.Background(), 42, binding); err != nil || found || handle != "" || engine.created != 0 {
+		t.Fatalf("lookup created a sandbox: handle=%q found=%v err=%v", handle, found, err)
+	}
 	handle, created, err := broker.CreateBound(context.Background(), 42, binding)
 	if err != nil || !created {
 		t.Fatalf("initial bound create: created=%v err=%v", created, err)
+	}
+	if got, found, err := broker.LookupBound(context.Background(), 42, binding); err != nil || !found || got != handle || engine.created != 1 {
+		t.Fatalf("bound lookup: handle=%q found=%v err=%v", got, found, err)
+	}
+	if _, found, err := broker.LookupBound(context.Background(), 42, strings.Repeat("b", 64)); err == nil || found {
+		t.Fatal("foreign binding looked up a sandbox")
 	}
 	if got, fresh, err := broker.CreateBound(context.Background(), 42, binding); err != nil || fresh || got != handle || engine.created != 1 {
 		t.Fatalf("matching recovery: handle=%q fresh=%v err=%v created=%d", got, fresh, err, engine.created)
@@ -360,6 +369,9 @@ func TestBrokerBoundCreateReusesOnlyMatchingCampaign(t *testing.T) {
 	}
 	if err := broker.Remove(context.Background(), handle); err != nil {
 		t.Fatal(err)
+	}
+	if got, found, err := broker.LookupBound(context.Background(), 42, binding); err != nil || found || got != "" {
+		t.Fatalf("retired sandbox remained lookupable: handle=%q found=%v err=%v", got, found, err)
 	}
 	if next, fresh, err := broker.CreateBound(context.Background(), 42, strings.Repeat("b", 64)); err != nil || !fresh || next == handle || engine.created != 2 {
 		t.Fatalf("new binding after retirement: handle=%q fresh=%v err=%v created=%d", next, fresh, err, engine.created)
