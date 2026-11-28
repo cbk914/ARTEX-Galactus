@@ -19,6 +19,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandboxbroker"
 )
 
 const (
@@ -67,6 +68,7 @@ var safeChatID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 // to the chat's working dir (e.g. "uploads/report.txt"), which is the agent's CWD, so
 // it can Read/Bash the file directly; Name/Size drive the UI card.
 type chatAttachment struct {
+	ID     string `json:"id,omitempty"`
 	Name   string `json:"name"`
 	Path   string `json:"path"`
 	Size   int64  `json:"size"`
@@ -188,11 +190,15 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer uploadDir.Close()
 	var savedNames []string
+	var savedMetadataIDs []string
 	committed := false
 	defer func() {
 		if !committed {
 			for _, name := range savedNames {
 				_ = uploadDir.Remove(name)
+			}
+			for _, id := range savedMetadataIDs {
+				_ = root.Remove(filepath.Join("metadata", id+".json"))
 			}
 		}
 	}()
@@ -227,13 +233,29 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "invalid upload filename")
 			return
 		}
-		savedName, digest, err := saveChatUploadWithDigest(uploadDir, hdr, name, r.Context())
+		if taskScoped && s.taskSandboxes != nil && !sandboxbroker.ValidCampaignUploadName(name) {
+			writeErr(w, 400, "invalid isolated task upload filename")
+			return
+		}
+		mode := os.FileMode(0o644)
+		if taskScoped && s.taskSandboxes != nil {
+			mode = 0o600
+		}
+		savedName, digest, err := saveChatUploadWithDigestMode(uploadDir, hdr, name, r.Context(), mode)
 		if err != nil {
 			writeErr(w, 500, "Save failed: "+err.Error())
 			return
 		}
 		savedNames = append(savedNames, savedName)
 		att := chatAttachment{Name: savedName, Path: "uploads/" + savedName, Size: hdr.Size, SHA256: digest}
+		if taskScoped && s.taskSandboxes != nil {
+			att.ID, err = writePrivateTaskUploadMetadata(root, taskID, explorationID, att)
+			if err != nil {
+				writeErr(w, 500, "failed to record private upload")
+				return
+			}
+			savedMetadataIDs = append(savedMetadataIDs, att.ID)
+		}
 		if sub == "drafts" {
 			att.Abs = filepath.Join(dir, savedName)
 		}
@@ -246,11 +268,15 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 // createUniqueChatFile reserves a name and opens it in one confined operation.
 // An existing file, link or concurrent creator causes a suffix retry.
 func createUniqueChatFile(dir *os.Root, name string) (*os.File, string, error) {
+	return createUniqueChatFileMode(dir, name, 0o644)
+}
+
+func createUniqueChatFileMode(dir *os.Root, name string, mode os.FileMode) (*os.File, string, error) {
 	if name == "" || name == "." || name == ".." || filepath.Base(name) != name || strings.ContainsAny(name, `/\`) {
 		return nil, "", fmt.Errorf("invalid upload name")
 	}
 	open := func(candidate string) (*os.File, error) {
-		return dir.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		return dir.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	}
 	if f, err := open(name); err == nil {
 		return f, name, nil
@@ -279,6 +305,10 @@ func saveChatUpload(dir *os.Root, hdr *multipart.FileHeader, name string, ctx co
 }
 
 func saveChatUploadWithDigest(dir *os.Root, hdr *multipart.FileHeader, name string, ctx context.Context) (string, string, error) {
+	return saveChatUploadWithDigestMode(dir, hdr, name, ctx, 0o644)
+}
+
+func saveChatUploadWithDigestMode(dir *os.Root, hdr *multipart.FileHeader, name string, ctx context.Context, mode os.FileMode) (string, string, error) {
 	if hdr.Size < 0 || hdr.Size > maxChatUpload {
 		return "", "", fmt.Errorf("upload exceeds size limit")
 	}
@@ -287,7 +317,7 @@ func saveChatUploadWithDigest(dir *os.Root, hdr *multipart.FileHeader, name stri
 		return "", "", err
 	}
 	defer src.Close()
-	out, savedName, err := createUniqueChatFile(dir, name)
+	out, savedName, err := createUniqueChatFileMode(dir, name, mode)
 	if err != nil {
 		return "", "", err
 	}

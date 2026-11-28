@@ -4523,7 +4523,9 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		defer attachmentRoot.Close()
 		validateAttachments := validateChatAttachmentsRoot
 		if s.taskSandboxes != nil {
-			validateAttachments = validateSandboxChatAttachmentsRoot
+			validateAttachments = func(ctx context.Context, root *os.Root, attachments []chatAttachment) ([]chatAttachment, error) {
+				return validatePrivateTaskChatAttachmentsRoot(ctx, root, taskID, t.ExpID, attachments)
+			}
 		}
 		canonical, err := validateAttachments(r.Context(), attachmentRoot, req.Attachments)
 		if err != nil {

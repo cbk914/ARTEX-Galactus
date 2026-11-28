@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/agent"
 )
 
 func TestIsolatedTaskUploadStagesOutsideExecutorRunDirectory(t *testing.T) {
@@ -42,23 +44,55 @@ func TestIsolatedTaskUploadStagesOutsideExecutorRunDirectory(t *testing.T) {
 	var result struct {
 		Attachments []chatAttachment `json:"attachments"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || len(result.Attachments) != 1 || len(result.Attachments[0].SHA256) != 64 {
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || len(result.Attachments) != 1 || len(result.Attachments[0].SHA256) != 64 || !validPrivateUploadID(result.Attachments[0].ID) {
 		t.Fatalf("upload response=%q err=%v", rec.Body.String(), err)
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, "tasks", "7", "main", "uploads", "report.txt")); !os.IsNotExist(err) {
 		t.Fatalf("upload entered executor run directory: %v", err)
+	}
+	privateFile := filepath.Join(dataDir, privateTaskUploadsDir, "tasks", "7", "70", "uploads", "report.txt")
+	if info, err := os.Stat(privateFile); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("private upload permissions: info=%v err=%v", info, err)
 	}
 	root, err := openPrivateTaskUploadRoot(dataDir, 7, 70, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	canonical, err := validateSandboxChatAttachmentsRoot(req.Context(), root, result.Attachments)
+	canonical, err := validatePrivateTaskChatAttachmentsRoot(req.Context(), root, 7, 70, result.Attachments)
 	if err != nil || len(canonical) != 1 || canonical[0].SHA256 != result.Attachments[0].SHA256 {
 		t.Fatalf("private upload validation=%+v err=%v", canonical, err)
 	}
+	if _, err := validatePrivateTaskChatAttachmentsRoot(req.Context(), root, 7, 71, result.Attachments); err == nil {
+		t.Fatal("another exploration validated the upload reference")
+	}
+	forged := append([]chatAttachment(nil), result.Attachments...)
+	forged[0].ID = strings.Repeat("0", 32)
+	if _, err := validatePrivateTaskChatAttachmentsRoot(req.Context(), root, 7, 70, forged); err == nil {
+		t.Fatal("forged upload reference was accepted")
+	}
+	c, _, backend, _ := newSandboxTestController(t)
+	if err := c.transferTaskChatAttachmentsRoot(req.Context(), agent.RunInfo{TaskID: 7, ExplorationID: 70, Interactive: true}, root, canonical); err != nil {
+		t.Fatal(err)
+	}
+	backend.mu.Lock()
+	if len(backend.uploaded) != 1 || string(backend.uploadBytes) != "synthetic report" {
+		backend.mu.Unlock()
+		t.Fatal("private upload did not reach the campaign handle")
+	}
+	backend.mu.Unlock()
 	if _, err := openPrivateTaskUploadRoot(dataDir, 7, 71, false); err == nil {
 		t.Fatal("another exploration opened the task upload store")
+	}
+	metadataPath := filepath.Join(dataDir, privateTaskUploadsDir, "tasks", "7", "70", "metadata", result.Attachments[0].ID+".json")
+	if info, err := os.Stat(metadataPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("private metadata permissions: info=%v err=%v", info, err)
+	}
+	if err := os.WriteFile(metadataPath, []byte(`{"id":"corrupt"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validatePrivateTaskChatAttachmentsRoot(req.Context(), root, 7, 70, result.Attachments); err == nil {
+		t.Fatal("corrupted private metadata was accepted")
 	}
 }
 
@@ -72,6 +106,43 @@ func TestNativeWindowsPrivateTaskUploadFailsClosed(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, privateTaskUploadsDir)); !os.IsNotExist(err) {
 		t.Fatalf("failed admission created a private upload directory: %v", err)
+	}
+}
+
+func TestIsolatedTaskUploadBatchFailureRemovesPrivateMetadata(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows private-directory ownership is fail-closed pending ACL verification")
+	}
+	dataDir := t.TempDir()
+	m := &Manager{dir: dataDir, tasks: map[string]*Task{"7": {ID: "7", ExpID: 70}}}
+	s := &Server{m: m, engine: NewEngine(m), taskSandboxes: &taskSandboxController{}}
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for _, name := range []string{"valid.txt", ".."} {
+		part, err := form.CreateFormFile("file", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write([]byte("synthetic")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/upload?scope=task&id=7", &body)
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	rec := httptest.NewRecorder()
+	s.chatUpload(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	base := filepath.Join(dataDir, privateTaskUploadsDir, "tasks", "7", "70")
+	for _, child := range []string{"uploads", "metadata"} {
+		entries, err := os.ReadDir(filepath.Join(base, child))
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("failed batch left %s entries: %v, err=%v", child, entries, err)
+		}
 	}
 }
 

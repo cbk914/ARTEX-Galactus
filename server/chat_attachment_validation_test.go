@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -109,9 +110,14 @@ func TestTaskChatRejectsLegacyAttachmentWithoutDigestInSandboxMode(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	sum := sha256.Sum256([]byte("original"))
+	id, err := writePrivateTaskUploadMetadata(root, 7, 70, chatAttachment{Name: "report.txt", Path: "uploads/report.txt", Size: 8, SHA256: hex.EncodeToString(sum[:])})
+	if err != nil {
+		t.Fatal(err)
+	}
 	m := &Manager{dir: dataDir, tasks: map[string]*Task{"7": {ID: "7", ExpID: 70}}}
 	s := &Server{m: m, engine: NewEngine(m), taskSandboxes: &taskSandboxController{}}
-	request := httptest.NewRequest(http.MethodPost, "/api/tasks/chat?task=7", strings.NewReader(`{"message":"inspect","attachments":[{"name":"report.txt","path":"uploads/report.txt","size":8}]}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/tasks/chat?task=7", strings.NewReader(fmt.Sprintf(`{"message":"inspect","attachments":[{"id":"%s","name":"report.txt","path":"uploads/report.txt","size":8}]}`, id)))
 	response := httptest.NewRecorder()
 	s.chat(response, request)
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid or changed attachment") {

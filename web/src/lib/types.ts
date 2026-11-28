@@ -650,8 +650,9 @@ export type ActivityKind =
   | "llm_failover" // task-level provider switch / chain exhaustion audit event
   | "intercept_request"; // user-approval request from the intercept layer
 
-// ChatAttachment is an uploaded file: path is relative to the session/task working directory (the agent's CWD).
+// ChatAttachment is an uploaded file. Isolated task uploads carry a server-owned id.
 export interface ChatAttachment {
+  id?: string;
   name: string;
   path: string;
   size: number;
