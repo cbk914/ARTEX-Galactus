@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -345,6 +347,10 @@ func (s *Server) restoreTaskArchive(ctx context.Context, job *pgdb.TaskArchive) 
 		}
 		s.loadRestoredTask(job.TaskID)
 		return nil
+	}
+	checksum, err := hex.DecodeString(job.SHA256)
+	if err != nil || len(checksum) != sha256.Size {
+		return errors.New("task archive restore requires a valid SHA-256 checksum")
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "verify_package", 10)
 	restoreParent := filepath.Join(taskArchiveRoot(s.m.dir), ".restore")

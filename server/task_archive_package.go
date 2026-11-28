@@ -850,6 +850,15 @@ func openArchiveExtractionRoot(destination string) (*os.Root, error) {
 // extractTaskArchiveOpenedContext keeps verification and extraction on the same
 // descriptor. The caller confines a stored local package before opening it.
 func extractTaskArchiveOpenedContext(ctx context.Context, file *os.File, expectedSHA, destination string) error {
+	return extractTaskArchiveReaderContext(ctx, file, expectedSHA, destination)
+}
+
+type archivePackageReader interface {
+	io.ReadSeeker
+	Stat() (os.FileInfo, error)
+}
+
+func extractTaskArchiveReaderContext(ctx context.Context, file archivePackageReader, expectedSHA, destination string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -882,7 +891,16 @@ func extractTaskArchiveOpenedContext(ctx context.Context, file *os.File, expecte
 			return err
 		}
 	}
-	decoder, err := zstd.NewReader(archiveContextReader{ctx: ctx, r: io.LimitReader(file, budget.compressed)}, zstd.WithDecoderMaxMemory(64<<20))
+	// The package can be modified in place after the first checksum pass.
+	// Hash the exact compressed bytes supplied to the decoder as well, then
+	// drain any unread suffix before accepting the extracted staging tree.
+	compressed := io.LimitReader(file, budget.compressed+1)
+	var extractionHash = sha256.New()
+	var source io.Reader = compressed
+	if expectedSHA != "" {
+		source = io.TeeReader(compressed, extractionHash)
+	}
+	decoder, err := zstd.NewReader(archiveContextReader{ctx: ctx, r: source}, zstd.WithDecoderMaxMemory(64<<20))
 	if err != nil {
 		return err
 	}
@@ -947,5 +965,17 @@ func extractTaskArchiveOpenedContext(ctx context.Context, file *os.File, expecte
 			return fmt.Errorf("unsupported task archive entry type %d", header.Typeflag)
 		}
 	}
-	return nil
+	if expectedSHA != "" {
+		decoder.Close()
+		if _, err := io.Copy(io.Discard, archiveContextReader{ctx: ctx, r: source}); err != nil {
+			return err
+		}
+		if current, err := file.Seek(0, io.SeekCurrent); err != nil || current > budget.compressed {
+			return errArchiveBudget
+		}
+		if hex.EncodeToString(extractionHash.Sum(nil)) != strings.ToLower(expectedSHA) {
+			return errors.New("task archive checksum mismatch")
+		}
+	}
+	return ctx.Err()
 }

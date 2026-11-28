@@ -3,7 +3,12 @@ package server
 import (
 	"archive/tar"
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -14,6 +19,102 @@ import (
 	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/klauspost/compress/zstd"
 )
+
+type swappingArchiveReader struct {
+	*os.File
+	replacement []byte
+	swapped     bool
+}
+
+func (r *swappingArchiveReader) Seek(offset int64, whence int) (int64, error) {
+	if offset == 0 && whence == io.SeekStart && !r.swapped {
+		r.swapped = true
+		if err := r.File.Truncate(0); err != nil {
+			return 0, err
+		}
+		if _, err := r.File.WriteAt(r.replacement, 0); err != nil {
+			return 0, err
+		}
+	}
+	return r.File.Seek(offset, whence)
+}
+
+func syntheticTaskArchive(t *testing.T, content string) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	encoder, err := zstd.NewWriter(&out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tarWriter := tar.NewWriter(encoder)
+	if err := tarWriter.WriteHeader(&tar.Header{Name: "payload.txt", Mode: 0o600, Size: int64(len(content))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tarWriter.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tarWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := encoder.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func TestTaskArchiveRejectsPackageMutationAfterChecksumVerification(t *testing.T) {
+	trusted := syntheticTaskArchive(t, "trusted payload")
+	forged := syntheticTaskArchive(t, "forged payload")
+	sum := sha256.Sum256(trusted)
+	expected := hex.EncodeToString(sum[:])
+	root := t.TempDir()
+	path := filepath.Join(root, "package.tar.zst")
+	if err := os.WriteFile(path, trusted, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	control, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlDest := filepath.Join(root, "control")
+	controlErr := extractTaskArchiveReaderContext(context.Background(), control, expected, controlDest)
+	if err := errors.Join(controlErr, control.Close()); err != nil {
+		t.Fatalf("legitimate package failed: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(controlDest, "payload.txt"))
+	if err != nil || string(content) != "trusted payload" {
+		t.Fatalf("legitimate package content=%q err=%v", content, err)
+	}
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := &swappingArchiveReader{File: file, replacement: forged}
+	err = extractTaskArchiveReaderContext(context.Background(), reader, expected, filepath.Join(root, "mutated"))
+	closeErr := file.Close()
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if !reader.swapped || err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("post-verification package swap: swapped=%v err=%v", reader.swapped, err)
+	}
+	if err := os.WriteFile(path, trusted, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err = os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader = &swappingArchiveReader{File: file, replacement: append(append([]byte(nil), trusted...), []byte("unverified suffix")...)}
+	err = extractTaskArchiveReaderContext(context.Background(), reader, expected, filepath.Join(root, "suffix"))
+	closeErr = file.Close()
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if !reader.swapped || err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("post-verification suffix mutation: swapped=%v err=%v", reader.swapped, err)
+	}
+}
 
 func TestTaskArchivePackageRejectsOverflowSizeBeforeCopy(t *testing.T) {
 	var compressed bytes.Buffer
