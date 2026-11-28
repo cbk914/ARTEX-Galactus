@@ -121,9 +121,26 @@ print("POLICY_OK")
     $result = docker exec $sandbox /usr/local/bin/python3 -c $client $socket $targetIP
     Assert-DockerSuccess 'check allowed and denied CONNECT requests'
     if ($result -ne 'POLICY_OK') { throw "unexpected policy fixture result: $result" }
+    $wrongUIDClient = @'
+import socket, sys
+conn = socket.socket(socket.AF_UNIX)
+conn.settimeout(3)
+try:
+    conn.connect(sys.argv[1])
+except PermissionError:
+    pass
+else:
+    conn.sendall(b"CONNECT target.test:18080 HTTP/1.1\r\nHost: target.test:18080\r\n\r\n")
+    assert conn.recv(4096) == b"", "gateway accepted a foreign peer UID"
+conn.close()
+print("PEER_DENIED")
+'@
+    $peerResult = docker exec --user 0:0 $sandbox /usr/local/bin/python3 -c $wrongUIDClient $socket
+    Assert-DockerSuccess 'reject foreign gateway peer identity'
+    if ($peerResult -ne 'PEER_DENIED') { throw "unexpected peer check result: $peerResult" }
     docker exec $sandbox curl --silent --noproxy '*' --max-time 2 --output /dev/null "http://${targetIP}:18080/" 2>$null
     if ($LASTEXITCODE -eq 0) { throw 'networkless sandbox reached target directly' }
-    Write-Output 'POLICY FIXTURE ONLY: Go gateway allowed the synthetic hostname, rejected another host and direct IP, and the networkless sandbox could not reach the target directly.'
+    Write-Output 'POLICY FIXTURE ONLY: Go gateway allowed the synthetic hostname, rejected another host and direct IP; a foreign UID was denied by socket permissions or peer credentials; the networkless sandbox could not reach the target directly.'
 } finally {
     foreach ($name in $containers) { docker rm -f -v $name 2>$null | Out-Null }
     if ($volumeCreated) { docker volume rm $volume 2>$null | Out-Null }
