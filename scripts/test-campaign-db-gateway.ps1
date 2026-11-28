@@ -1,6 +1,7 @@
 param(
     [string]$RuntimeImage = 'artex:local',
-    [string]$GatewayImage = 'artex-integration:gateway-db-fixture'
+    [string]$GatewayImage = 'artex-integration:gateway-db-fixture',
+    [string]$ServiceImage = ''
 )
 
 # Disposable database-backed policy fixture. No operational containers or volumes.
@@ -8,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $suffix = [guid]::NewGuid().ToString('N').Substring(0, 12)
 $network = "artex-db-gateway-net-$suffix"
 $volume = "artex-db-gateway-socket-$suffix"
+$secretVolume = "artex-db-gateway-secret-$suffix"
 $postgres = "artex-db-gateway-pg-$suffix"
 $target = "artex-db-gateway-target-$suffix"
 $gateway = "artex-db-gateway-edge-$suffix"
@@ -15,14 +17,52 @@ $sandbox = "artex-db-gateway-client-$suffix"
 $socket = '/run/artex-gateway/gateway.sock'
 $networkCreated = $false
 $volumeCreated = $false
+$secretVolumeCreated = $false
 $containers = [System.Collections.Generic.List[string]]::new()
 
 function Assert-Docker([string]$step) {
     if ($LASTEXITCODE -ne 0) { throw "$step failed (Docker exit $LASTEXITCODE)" }
 }
 
+function Set-TestGatewayCredential([string]$value) {
+    docker run --rm --pull=never --network none --read-only --cap-drop=ALL --cap-add=CHOWN `
+        --security-opt=no-new-privileges:true --user 0:0 `
+        --mount "type=volume,src=$secretVolume,dst=/run/artex-secrets" `
+        -e ARTEX_TEST_DSN=$value --entrypoint /bin/sh $RuntimeImage -c `
+        'chown 0:0 /run/artex-secrets && chmod 0700 /run/artex-secrets && if test -f /run/artex-secrets/gateway-dsn; then chown 0:0 /run/artex-secrets/gateway-dsn && chmod 0600 /run/artex-secrets/gateway-dsn; fi && printf %s "$ARTEX_TEST_DSN" > /run/artex-secrets/gateway-dsn && chmod 0400 /run/artex-secrets/gateway-dsn && chown 10001:10001 /run/artex-secrets/gateway-dsn /run/artex-secrets'
+    Assert-Docker 'prepare synthetic private credential file'
+}
+
+function Assert-ServiceRoleDenied([string]$value, [string]$probeName) {
+    Set-TestGatewayCredential $value
+    docker run -d --pull=never --network $network --name $probeName `
+        --label org.artex.test=db-gateway-policy --read-only --cap-drop=ALL `
+        --security-opt=no-new-privileges:true --user 10001:10001 `
+        --memory=256m --pids-limit=64 `
+        --mount "type=volume,src=$volume,dst=/run/artex-gateway" `
+        --mount "type=volume,src=$secretVolume,dst=/run/artex-secrets,readonly" `
+        $ServiceImage "--campaign=$campaignID" "--socket=$socket" | Out-Null
+    Assert-Docker 'start overprivileged gateway denial probe'
+    $containers.Add($probeName)
+    $roleDenied = $false
+    for ($i = 0; $i -lt 20; $i++) {
+        $probeInfo = @(docker inspect $probeName | ConvertFrom-Json)[0]
+        if (-not $probeInfo.State.Running) {
+            $roleDenied = $probeInfo.State.ExitCode -eq 1
+            break
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $roleDenied) { throw 'gateway accepted an overprivileged database role' }
+    docker rm -f -v $probeName | Out-Null
+    Assert-Docker 'remove overprivileged gateway probe'
+    [void]$containers.Remove($probeName)
+}
+
 try {
-    docker image inspect $RuntimeImage $GatewayImage postgres:16-alpine | Out-Null
+    $images = @($RuntimeImage, $GatewayImage, 'postgres:16-alpine')
+    if ($ServiceImage) { $images += $ServiceImage }
+    docker image inspect $images | Out-Null
     Assert-Docker 'inspect local fixture images'
     docker network create --internal --label org.artex.test=db-gateway-policy $network | Out-Null
     Assert-Docker 'create private fixture network'
@@ -90,13 +130,34 @@ try {
 	    -e ARTEX_PG_DSN=$gatewayDSN $GatewayImage --action=privileges
 	Assert-Docker 'verify gateway database role privileges'
 	if ($roleCheck -ne 'ROLE_OK') { throw "unexpected gateway role check: $roleCheck" }
+	if ($ServiceImage) {
+	    docker volume create --label org.artex.test=db-gateway-policy $secretVolume | Out-Null
+	    Assert-Docker 'create private credential volume'
+	    $secretVolumeCreated = $true
+	    Assert-ServiceRoleDenied $dsn "$gateway-admin-rejected"
+	    docker exec $postgres psql -U postgres -d artex_gateway_fixture -v ON_ERROR_STOP=1 `
+	        -c "GRANT UPDATE ON campaign_network_rules TO $gatewayRole" | Out-Null
+	    Assert-Docker 'grant synthetic excessive policy write'
+	    Assert-ServiceRoleDenied $gatewayDSN "$gateway-policy-write-rejected"
+	    docker exec $postgres psql -U postgres -d artex_gateway_fixture -v ON_ERROR_STOP=1 `
+	        -c "REVOKE UPDATE ON campaign_network_rules FROM $gatewayRole" | Out-Null
+	    Assert-Docker 'remove synthetic excessive policy write'
+	    Set-TestGatewayCredential $gatewayDSN
+	}
 
-    docker run -d --rm --pull=never --network $network --name $gateway `
-        --label org.artex.test=db-gateway-policy --read-only --cap-drop=ALL `
-        --security-opt=no-new-privileges:true --user 10001:10001 `
-        --memory=256m --pids-limit=64 `
-        --mount "type=volume,src=$volume,dst=/run/artex-gateway" `
-        -e ARTEX_PG_DSN=$gatewayDSN $GatewayImage "--campaign=$campaignID" "--socket=$socket" | Out-Null
+    $gatewayArgs = @('run', '-d', '--rm', '--pull=never', '--network', $network,
+        '--name', $gateway, '--label', 'org.artex.test=db-gateway-policy',
+        '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges:true',
+        '--user', '10001:10001', '--memory=256m', '--pids-limit=64',
+        '--mount', "type=volume,src=$volume,dst=/run/artex-gateway")
+    if ($ServiceImage) {
+        $gatewayArgs += @('--mount', "type=volume,src=$secretVolume,dst=/run/artex-secrets,readonly",
+            $ServiceImage, "--campaign=$campaignID", "--socket=$socket")
+    } else {
+        $gatewayArgs += @('-e', "ARTEX_PG_DSN=$gatewayDSN", $GatewayImage,
+            "--campaign=$campaignID", "--socket=$socket")
+    }
+    docker @gatewayArgs | Out-Null
     Assert-Docker 'start database-backed Go gateway'
     $containers.Add($gateway)
     docker run -d --rm --pull=never --network none --name $sandbox `
@@ -184,9 +245,14 @@ print("DB_GATEWAY_" + mode.upper() + "_OK")
     $outage = docker exec $sandbox /usr/local/bin/python3 -c $client $socket $targetIP $postgres after
     Assert-Docker 'deny CONNECT while policy database is unavailable'
     if ($outage -ne 'DB_GATEWAY_AFTER_OK') { throw "unexpected policy outage result: $outage" }
-    Write-Output 'DATABASE POLICY FIXTURE ONLY: restricted gateway role passed; approved Go CONNECT succeeded; direct IP, other hostname and PostgreSQL endpoint failed; revocation produced a denial row; policy-database outage denied a new connection.'
+    if ($ServiceImage) {
+        Write-Output 'DATABASE GATEWAY SERVICE FIXTURE ONLY: admin and policy-writer roles rejected; private credential file accepted; approved Go CONNECT succeeded; direct IP, other hostname and PostgreSQL endpoint failed; revocation produced a denial row; policy-database outage denied a new connection.'
+    } else {
+        Write-Output 'DATABASE POLICY FIXTURE ONLY: restricted gateway role passed; approved Go CONNECT succeeded; direct IP, other hostname and PostgreSQL endpoint failed; revocation produced a denial row; policy-database outage denied a new connection.'
+    }
 } finally {
     foreach ($name in $containers) { docker rm -f -v $name 2>$null | Out-Null }
+    if ($secretVolumeCreated) { docker volume rm $secretVolume 2>$null | Out-Null }
     if ($volumeCreated) { docker volume rm $volume 2>$null | Out-Null }
     if ($networkCreated) { docker network rm $network 2>$null | Out-Null }
 }
