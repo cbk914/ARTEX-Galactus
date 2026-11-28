@@ -27,6 +27,7 @@ const (
 	// Allow multipart headers and boundaries in addition to the file data.
 	chatUploadMultipartOverhead = 1 << 20 // 1 MiB
 	chatUploadLimitMessage      = "files exceed the 512 MiB upload limit"
+	preTaskUploadIsolationError = "pre-task attachment staging is unavailable while campaign isolation is active: sandbox-backed staging is required"
 	// maxUploadNameTries bounds the name-1, name-2, … exclusive-create search.
 	maxUploadNameTries = 10000
 	// Each admitted request may spool up to maxChatUpload plus multipart overhead.
@@ -103,9 +104,15 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "scope must be task / session / staging")
 		return
 	}
-	if s.taskSandboxes != nil && sub == "sessions" {
-		writeErr(w, http.StatusServiceUnavailable, campaignChatIsolationError)
-		return
+	if s.taskSandboxes != nil {
+		if sub == "sessions" {
+			writeErr(w, http.StatusServiceUnavailable, campaignChatIsolationError)
+			return
+		}
+		if sub == "drafts" {
+			writeErr(w, http.StatusServiceUnavailable, preTaskUploadIsolationError)
+			return
+		}
 	}
 	id := r.URL.Query().Get("id")
 	if !safeChatID.MatchString(id) {
