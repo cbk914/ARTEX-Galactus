@@ -2,6 +2,9 @@ param(
     [string]$Image = 'artex:local'
 )
 
+# This exercises a proposed topology only. A separate probe confirms that
+# --internal alone can still expose services on the Docker host bridge gateway.
+
 $ErrorActionPreference = 'Stop'
 $suffix = [guid]::NewGuid().ToString('N').Substring(0, 12)
 $campaignNet = "artex-campaign-test-$suffix"
@@ -85,7 +88,7 @@ try {
     docker exec $sandbox /bin/sh -c 'nc -z -w 2 192.0.2.1 443' 2>$null
     if ($LASTEXITCODE -eq 0) { throw 'sandbox reached TEST-NET directly' }
 
-    Write-Output 'PASS: sandbox reaches its gateway; gateway reaches the synthetic target; sandbox cannot reach the target or TEST-NET directly.'
+    Write-Output 'TOPOLOGY ONLY: sandbox reaches its gateway and cannot reach the target network directly; host-gateway access is not denied by this test.'
 } finally {
     foreach ($name in $created) { docker rm -f -v $name 2>$null | Out-Null }
     foreach ($network in @($campaignNet, $targetNet)) { docker network rm $network 2>$null | Out-Null }
