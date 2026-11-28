@@ -1,6 +1,7 @@
 # ARTEX-Galactus host-side sandbox broker. This image is not part of the
 # application Compose deployment until the campaign isolation gates pass.
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS build
+ARG GO_BUILDER_IMAGE=golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0
+FROM ${GO_BUILDER_IMAGE} AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY sandboxbroker/ ./sandboxbroker/
