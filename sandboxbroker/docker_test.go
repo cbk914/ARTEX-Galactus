@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -64,6 +65,24 @@ func jsonArray(t *testing.T, value any) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func reviewedImageEnv() []string {
+	entries := make([]string, 0, len(sandboxImageEnvironment))
+	for key, value := range sandboxImageEnvironment {
+		entries = append(entries, key+"="+value)
+	}
+	sort.Strings(entries)
+	return entries
+}
+
+func reviewedSandboxEnv() []string {
+	entries := reviewedImageEnv()
+	for key, value := range sandboxPrivateEnvironment {
+		entries = append(entries, key+"="+value)
+	}
+	sort.Strings(entries)
+	return entries
 }
 
 func TestDockerCreateUsesFixedPolicy(t *testing.T) {
@@ -161,7 +180,7 @@ func TestDockerExecInputUsesSandboxUserAndBoundedStdin(t *testing.T) {
 
 func TestDockerRejectsUnexpectedImageVolume(t *testing.T) {
 	r := &recordingRunner{responses: map[string][]byte{"image": jsonArray(t, map[string]any{
-		"Id": testImage, "Config": map[string]any{"Volumes": map[string]any{"/secrets": map[string]any{}}},
+		"Id": testImage, "Config": map[string]any{"Volumes": map[string]any{"/secrets": map[string]any{}}, "Env": reviewedImageEnv()},
 	})}}
 	d := &DockerEngine{runner: r}
 	if err := d.CheckImage(context.Background(), testImage); err == nil {
@@ -170,14 +189,21 @@ func TestDockerRejectsUnexpectedImageVolume(t *testing.T) {
 }
 
 func TestDockerRejectsUnreviewedImageEnvironment(t *testing.T) {
+	base := reviewedImageEnv()
+	changedPath := append([]string(nil), base...)
+	for i, entry := range changedPath {
+		if strings.HasPrefix(entry, "PATH=") {
+			changedPath[i] = "PATH=/synthetic/bin"
+		}
+	}
 	for _, tc := range []struct {
 		name string
 		env  []string
 	}{
-		{"synthetic credential", []string{"PATH=" + sandboxImageEnvironment["PATH"], "CANARY_SECRET=synthetic"}},
-		{"changed approved value", []string{"PATH=/synthetic/bin"}},
-		{"duplicate", []string{"LANG=C.UTF-8", "LANG=C.UTF-8"}},
-		{"private override", []string{"HOME=/shared"}},
+		{"synthetic credential", append(append([]string(nil), base...), "CANARY_SECRET=synthetic")},
+		{"changed approved value", changedPath},
+		{"duplicate", append(append([]string(nil), base...), "LANG=C.UTF-8")},
+		{"private override", append(append([]string(nil), base...), "HOME=/shared")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &recordingRunner{responses: map[string][]byte{"image": jsonArray(t, map[string]any{
@@ -187,6 +213,29 @@ func TestDockerRejectsUnreviewedImageEnvironment(t *testing.T) {
 				t.Fatal("accepted unreviewed image environment")
 			}
 		})
+	}
+}
+
+func TestDockerImageRequiresEveryReviewedEnvironmentVariable(t *testing.T) {
+	all := reviewedImageEnv()
+	imageWith := func(entries []string) *DockerEngine {
+		return &DockerEngine{runner: &recordingRunner{responses: map[string][]byte{
+			"image": jsonArray(t, map[string]any{"Id": testImage, "Config": map[string]any{"Env": entries}}),
+		}}}
+	}
+	if err := imageWith(all).CheckImage(context.Background(), testImage); err != nil {
+		t.Fatalf("reviewed image environment rejected: %v", err)
+	}
+	for key := range sandboxImageEnvironment {
+		missing := make([]string, 0, len(all)-1)
+		for _, entry := range all {
+			if !strings.HasPrefix(entry, key+"=") {
+				missing = append(missing, entry)
+			}
+		}
+		if err := imageWith(missing).CheckImage(context.Background(), testImage); err == nil {
+			t.Errorf("image missing reviewed variable %s was accepted", key)
+		}
 	}
 }
 
@@ -230,13 +279,13 @@ func TestDockerRejectsUnapprovedMountAndNetwork(t *testing.T) {
 	spec := Spec{Name: "artex-campaign-" + strings.Repeat("c", 32), Image: testImage, Token: strings.Repeat("d", 64), Owner: strings.Repeat("f", 32)}
 	base := map[string]any{
 		"Id": id, "Name": "/" + spec.Name, "Image": testImage,
-		"State": map[string]any{"Running": true}, "Config": map[string]any{"User": sandboxUser, "Labels": map[string]string{ownershipLabel: spec.Token, ownerLabel: spec.Owner}, "Env": []string{"HOME=/campaign", "TMPDIR=/tmp", "XDG_CONFIG_HOME=/campaign/.config", "XDG_CACHE_HOME=/campaign/.cache", "XDG_DATA_HOME=/campaign/.local/share", "XDG_STATE_HOME=/campaign/.local/state", "XDG_RUNTIME_DIR=/campaign/.run"}},
+		"State": map[string]any{"Running": true}, "Config": map[string]any{"User": sandboxUser, "Labels": map[string]string{ownershipLabel: spec.Token, ownerLabel: spec.Owner}, "Env": reviewedSandboxEnv()},
 		"HostConfig": map[string]any{"NetworkMode": "none", "ReadonlyRootfs": true, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges:true"}, "Memory": memoryLimit, "MemorySwap": memoryLimit, "PidsLimit": pidLimit, "NanoCpus": nanoCPUs,
 			"Tmpfs": map[string]string{"/tmp": "rw,nosuid,nodev,noexec,size=64m,uid=10001,gid=10001,mode=0700", "/campaign": "rw,nosuid,nodev,noexec,size=128m,uid=10001,gid=10001,mode=0700", "/artifacts": "rw,nosuid,nodev,noexec,size=64m,uid=0,gid=0,mode=0755", "/app/data": "rw,nosuid,nodev,noexec,size=1m,uid=10001,gid=10001,mode=0700", "/app/keys": "rw,nosuid,nodev,noexec,size=1m,uid=10001,gid=10001,mode=0700"}},
 		"Mounts":          []map[string]string{},
 		"NetworkSettings": map[string]any{"Networks": map[string]any{"none": map[string]any{}}},
 	}
-	r := &recordingRunner{responses: map[string][]byte{"image": jsonArray(t, map[string]any{"Id": testImage}), "inspect": jsonArray(t, base)}}
+	r := &recordingRunner{responses: map[string][]byte{"image": jsonArray(t, map[string]any{"Id": testImage, "Config": map[string]any{"Env": reviewedImageEnv()}}), "inspect": jsonArray(t, base)}}
 	d := &DockerEngine{runner: r}
 	if err := d.Verify(context.Background(), id, spec); err != nil {
 		t.Fatalf("valid policy rejected: %v", err)
@@ -268,18 +317,36 @@ func TestDockerRejectsUnapprovedMountAndNetwork(t *testing.T) {
 	}
 	base["NetworkSettings"] = map[string]any{"Networks": map[string]any{"none": map[string]any{}}}
 	config := base["Config"].(map[string]any)
-	config["Env"] = []string{"HOME=/campaign", "TMPDIR=/tmp", "XDG_CONFIG_HOME=/campaign/.config", "XDG_CACHE_HOME=/shared/.cache", "XDG_DATA_HOME=/campaign/.local/share", "XDG_STATE_HOME=/campaign/.local/state", "XDG_RUNTIME_DIR=/campaign/.run"}
+	sharedCache := reviewedSandboxEnv()
+	for i, entry := range sharedCache {
+		if strings.HasPrefix(entry, "XDG_CACHE_HOME=") {
+			sharedCache[i] = "XDG_CACHE_HOME=/shared/.cache"
+		}
+	}
+	config["Env"] = sharedCache
 	r.responses["inspect"] = jsonArray(t, base)
 	if err := d.Verify(context.Background(), id, spec); err == nil {
 		t.Fatal("accepted shared XDG cache")
 	}
-	config["Env"] = []string{"HOME=/campaign", "TMPDIR=/tmp", "XDG_CONFIG_HOME=/campaign/.config", "XDG_CACHE_HOME=/campaign/.cache", "XDG_DATA_HOME=/campaign/.local/share", "XDG_STATE_HOME=/campaign/.local/state", "XDG_RUNTIME_DIR=/campaign/.run"}
+	config["Env"] = reviewedSandboxEnv()
 	config["Env"] = append(config["Env"].([]string), "CANARY_SECRET=synthetic")
 	r.responses["inspect"] = jsonArray(t, base)
 	if err := d.Verify(context.Background(), id, spec); err == nil {
 		t.Fatal("accepted unreviewed container environment")
 	}
-	config["Env"] = config["Env"].([]string)[:7]
+	config["Env"] = reviewedSandboxEnv()
+	missingReview := make([]string, 0, len(config["Env"].([]string))-1)
+	for _, entry := range config["Env"].([]string) {
+		if !strings.HasPrefix(entry, "DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=") {
+			missingReview = append(missingReview, entry)
+		}
+	}
+	config["Env"] = missingReview
+	r.responses["inspect"] = jsonArray(t, base)
+	if err := d.Verify(context.Background(), id, spec); err == nil {
+		t.Fatal("accepted sandbox missing reviewed image environment")
+	}
+	config["Env"] = reviewedSandboxEnv()
 	host := base["HostConfig"].(map[string]any)
 	for _, tc := range []struct {
 		name  string

@@ -17,7 +17,7 @@ func TestDockerUploadUsesOwnedNetworklessHelperAndBoundedStdin(t *testing.T) {
 	body := []byte("synthetic upload")
 	digest := sha256.Sum256(body)
 	r := &recordingRunner{responses: map[string][]byte{
-		"image":          jsonArray(t, map[string]any{"Id": testImage}),
+		"image":          jsonArray(t, map[string]any{"Id": testImage, "Config": map[string]any{"Env": reviewedImageEnv()}}),
 		"volume inspect": uploadVolumeInspect(t, spec, map[string]string{ownershipLabel: spec.Token, ownerLabel: spec.Owner}),
 	}}
 	d := &DockerEngine{runner: r}
@@ -59,7 +59,7 @@ func TestDockerUploadAllowsEmptyFileWithExactDigest(t *testing.T) {
 	spec.UploadVolume = true
 	empty := sha256.Sum256(nil)
 	r := &recordingRunner{responses: map[string][]byte{
-		"image":          jsonArray(t, map[string]any{"Id": testImage}),
+		"image":          jsonArray(t, map[string]any{"Id": testImage, "Config": map[string]any{"Env": reviewedImageEnv()}}),
 		"volume inspect": uploadVolumeInspect(t, spec, map[string]string{ownershipLabel: spec.Token, ownerLabel: spec.Owner}),
 	}}
 	d := &DockerEngine{runner: r}

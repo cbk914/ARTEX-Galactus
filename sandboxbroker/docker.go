@@ -178,6 +178,11 @@ func validateImageEnvironment(entries []string) error {
 			return fmt.Errorf("image environment %q is not approved", key)
 		}
 	}
+	for key := range sandboxImageEnvironment {
+		if !seen[key] {
+			return fmt.Errorf("image is missing reviewed environment %q", key)
+		}
+	}
 	return nil
 }
 
@@ -497,6 +502,11 @@ func (d *DockerEngine) verify(ctx context.Context, id string, spec Spec, require
 	for key, want := range sandboxPrivateEnvironment {
 		if env[key] != want {
 			return fmt.Errorf("sandbox environment %s violates private path policy", key)
+		}
+	}
+	for key := range sandboxImageEnvironment {
+		if _, ok := env[key]; !ok {
+			return fmt.Errorf("sandbox is missing reviewed environment %q", key)
 		}
 	}
 	wantTmpfs := 5
