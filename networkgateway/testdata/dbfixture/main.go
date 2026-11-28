@@ -1,0 +1,125 @@
+// Command dbfixture exercises database-backed policy in disposable local tests.
+// It is not an operational gateway or broker lifecycle controller.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/netip"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/networkgateway"
+	"github.com/Autumn-27/artex/networkpolicy"
+)
+
+func main() {
+	action := flag.String("action", "serve", "serve, seed, revoke or audit")
+	socket := flag.String("socket", "/run/artex-gateway/gateway.sock", "private gateway socket")
+	campaign := flag.Int64("campaign", 0, "synthetic task ID")
+	peerText := flag.String("peer-ip", "", "synthetic target peer")
+	ruleID := flag.Int64("rule", 0, "synthetic hostname rule ID")
+	flag.Parse()
+	dsn := os.Getenv("ARTEX_PG_DSN")
+	if dsn == "" {
+		log.Fatal("disposable PostgreSQL DSN is required")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	switch *action {
+	case "seed":
+		peer, err := netip.ParseAddr(*peerText)
+		if err != nil || !peer.IsValid() || peer.Zone() != "" {
+			log.Fatal("invalid synthetic peer")
+		}
+		store, err := db.Open(dsn)
+		if err != nil {
+			log.Fatal("disposable database setup failed: ", err)
+		}
+		defer store.Close()
+		task, err := store.CreateTaskWithOptions("synthetic gateway policy", "local fixture", db.TaskCreateOptions{})
+		if err != nil {
+			log.Fatal("synthetic task creation failed: ", err)
+		}
+		expires := time.Now().Add(time.Hour)
+		host, err := store.RecordCampaignNetworkRule(ctx, task.ID, "fixture-operator", db.CampaignNetworkRuleInput{
+			Effect: "allow", TargetKind: "hostname", TargetValue: "target.test", Protocol: "tcp",
+			PortStart: 18080, PortEnd: 18080, ExpiresAt: expires, Reason: "synthetic target",
+		})
+		if err != nil {
+			log.Fatal("synthetic hostname approval failed: ", err)
+		}
+		_, err = store.RecordCampaignNetworkRule(ctx, task.ID, "fixture-operator", db.CampaignNetworkRuleInput{
+			Effect: "allow", TargetKind: "ip", TargetValue: peer.Unmap().String(), Protocol: "tcp",
+			PortStart: 18080, PortEnd: 18080, ExpiresAt: expires, Reason: "synthetic peer pin",
+		})
+		if err != nil {
+			log.Fatal("synthetic peer approval failed: ", err)
+		}
+		fmt.Printf("%d %d\n", task.ID, host.ID)
+	case "revoke":
+		if *campaign <= 0 || *ruleID <= 0 {
+			log.Fatal("synthetic campaign and rule required")
+		}
+		store := openExisting(ctx, dsn)
+		defer store.Close()
+		if err := store.RevokeCampaignNetworkRule(ctx, *campaign, *ruleID, "fixture-operator", "synthetic revocation"); err != nil {
+			log.Fatal("synthetic revocation failed: ", err)
+		}
+		fmt.Println("REVOKED")
+	case "audit":
+		if *campaign <= 0 {
+			log.Fatal("synthetic campaign required")
+		}
+		store := openExisting(ctx, dsn)
+		defer store.Close()
+		var count int
+		if err := store.QueryRowContext(ctx, `SELECT count(*) FROM campaign_network_denials
+WHERE campaign_id=$1 AND reason='hostname-not-authorized' AND target='target.test:18080'`, *campaign).Scan(&count); err != nil {
+			log.Fatal("synthetic audit read failed: ", err)
+		}
+		fmt.Println(count)
+	case "serve":
+		if *campaign <= 0 {
+			log.Fatal("synthetic campaign required")
+		}
+		store := openExisting(ctx, dsn)
+		defer store.Close()
+		if _, err := store.LoadCampaignNetworkRules(ctx, *campaign); err != nil {
+			log.Fatal("synthetic policy unavailable: ", err)
+		}
+		gate, err := networkpolicy.New(store, net.DefaultResolver, &net.Dialer{Timeout: 3 * time.Second}, store.RecordCampaignNetworkDenial)
+		if err != nil {
+			log.Fatal(err)
+		}
+		gateway, err := networkgateway.New(*campaign, gate, store.RecordCampaignNetworkDenial, networkgateway.Limits{MaxDuration: 10 * time.Second})
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := networkgateway.ServeUnix(ctx, *socket, gateway); err != nil {
+			log.Fatal(err)
+		}
+	default:
+		log.Fatal("invalid fixture action")
+	}
+}
+
+// openExisting does not migrate or seed when the gateway reads live decisions.
+func openExisting(ctx context.Context, dsn string) *db.DB {
+	conn, err := sql.Open("pgx", dsn)
+	if err != nil {
+		log.Fatal("disposable database connection failed: ", err)
+	}
+	if err := conn.PingContext(ctx); err != nil {
+		conn.Close()
+		log.Fatal("disposable database unavailable: ", err)
+	}
+	return &db.DB{DB: conn}
+}

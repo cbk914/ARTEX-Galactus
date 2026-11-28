@@ -1,0 +1,182 @@
+param(
+    [string]$RuntimeImage = 'artex:local',
+    [string]$GatewayImage = 'artex-integration:gateway-db-fixture'
+)
+
+# Disposable database-backed policy fixture. No operational containers or volumes.
+$ErrorActionPreference = 'Stop'
+$suffix = [guid]::NewGuid().ToString('N').Substring(0, 12)
+$network = "artex-db-gateway-net-$suffix"
+$volume = "artex-db-gateway-socket-$suffix"
+$postgres = "artex-db-gateway-pg-$suffix"
+$target = "artex-db-gateway-target-$suffix"
+$gateway = "artex-db-gateway-edge-$suffix"
+$sandbox = "artex-db-gateway-client-$suffix"
+$socket = '/run/artex-gateway/gateway.sock'
+$networkCreated = $false
+$volumeCreated = $false
+$containers = [System.Collections.Generic.List[string]]::new()
+
+function Assert-Docker([string]$step) {
+    if ($LASTEXITCODE -ne 0) { throw "$step failed (Docker exit $LASTEXITCODE)" }
+}
+
+try {
+    docker image inspect $RuntimeImage $GatewayImage postgres:16-alpine | Out-Null
+    Assert-Docker 'inspect local fixture images'
+    docker network create --internal --label org.artex.test=db-gateway-policy $network | Out-Null
+    Assert-Docker 'create private fixture network'
+    $networkCreated = $true
+    docker volume create --label org.artex.test=db-gateway-policy $volume | Out-Null
+    Assert-Docker 'create private socket volume'
+    $volumeCreated = $true
+    docker run --rm --pull=never --network none --read-only --cap-drop=ALL --cap-add=CHOWN `
+        --security-opt=no-new-privileges:true --user 0:0 `
+        --mount "type=volume,src=$volume,dst=/run/artex-gateway" `
+        --entrypoint /bin/sh $RuntimeImage -c 'chmod 0700 /run/artex-gateway && chown 10001:10001 /run/artex-gateway'
+    Assert-Docker 'prepare private socket directory'
+
+    docker run -d --rm --pull=never --network $network --name $postgres `
+        --label org.artex.test=db-gateway-policy --memory=512m --pids-limit=128 `
+        --tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,size=256m `
+        -e POSTGRES_PASSWORD=fixture -e POSTGRES_DB=artex_gateway_fixture postgres:16-alpine | Out-Null
+    Assert-Docker 'start disposable PostgreSQL'
+    $containers.Add($postgres)
+    $ready = $false
+    for ($i = 0; $i -lt 40; $i++) {
+        docker exec $postgres pg_isready -U postgres -d artex_gateway_fixture 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+        Start-Sleep -Milliseconds 250
+    }
+    if (-not $ready) { throw 'disposable PostgreSQL did not become ready' }
+
+    docker run -d --rm --pull=never --network $network --network-alias target.test --name $target `
+        --label org.artex.test=db-gateway-policy --read-only --cap-drop=ALL `
+        --security-opt=no-new-privileges:true --user 10001:10001 `
+        --memory=128m --pids-limit=32 --tmpfs /tmp:rw,nosuid,nodev,size=16m `
+        --tmpfs /app/data:rw,nosuid,nodev,noexec,size=1m `
+        --tmpfs /app/keys:rw,nosuid,nodev,noexec,size=1m `
+        --entrypoint /usr/local/bin/python3 $RuntimeImage -m http.server 18080 --bind 0.0.0.0 | Out-Null
+    Assert-Docker 'start synthetic target'
+    $containers.Add($target)
+    $targetReady = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        docker exec $target /usr/local/bin/python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:18080/", timeout=1).close()' 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { $targetReady = $true; break }
+        Start-Sleep -Milliseconds 200
+    }
+    if (-not $targetReady) { throw 'synthetic target did not become ready' }
+    $targetInfo = @(docker inspect $target | ConvertFrom-Json)[0]
+    $targetIP = [string]$targetInfo.NetworkSettings.Networks.PSObject.Properties[$network].Value.IPAddress
+    if (-not $targetIP) { throw 'synthetic target has no IP' }
+    $dsn = "postgres://postgres:fixture@${postgres}:5432/artex_gateway_fixture?sslmode=disable"
+
+    $seed = docker run --rm --pull=never --network $network --read-only --cap-drop=ALL `
+        --security-opt=no-new-privileges:true --user 10001:10001 --memory=256m --pids-limit=64 `
+        -e ARTEX_PG_DSN=$dsn $GatewayImage --action=seed "--peer-ip=$targetIP"
+    Assert-Docker 'seed operator decisions in disposable database'
+    $parts = @($seed.Trim() -split ' ')
+    if ($parts.Count -ne 2) { throw "unexpected seed response: $seed" }
+    $campaignID = [long]$parts[0]
+    $hostRuleID = [long]$parts[1]
+    if ($campaignID -le 0 -or $hostRuleID -le 0) { throw 'invalid synthetic decision identifiers' }
+
+    docker run -d --rm --pull=never --network $network --name $gateway `
+        --label org.artex.test=db-gateway-policy --read-only --cap-drop=ALL `
+        --security-opt=no-new-privileges:true --user 10001:10001 `
+        --memory=256m --pids-limit=64 `
+        --mount "type=volume,src=$volume,dst=/run/artex-gateway" `
+        -e ARTEX_PG_DSN=$dsn $GatewayImage "--campaign=$campaignID" "--socket=$socket" | Out-Null
+    Assert-Docker 'start database-backed Go gateway'
+    $containers.Add($gateway)
+    docker run -d --rm --pull=never --network none --name $sandbox `
+        --label org.artex.test=db-gateway-policy --read-only --cap-drop=ALL `
+        --security-opt=no-new-privileges:true --user 10001:10001 `
+        --memory=128m --pids-limit=32 `
+        --mount "type=volume,src=$volume,dst=/run/artex-gateway,readonly" `
+        --tmpfs /tmp:rw,nosuid,nodev,size=16m `
+        --tmpfs /app/data:rw,nosuid,nodev,noexec,size=1m `
+        --tmpfs /app/keys:rw,nosuid,nodev,noexec,size=1m `
+        --entrypoint /bin/sh $RuntimeImage -c 'sleep 120' | Out-Null
+    Assert-Docker 'start networkless client sandbox'
+    $containers.Add($sandbox)
+    $sandboxInfo = @(docker inspect $sandbox | ConvertFrom-Json)[0]
+    $socketMounts = @($sandboxInfo.Mounts | Where-Object Destination -eq '/run/artex-gateway')
+    if ($sandboxInfo.HostConfig.NetworkMode -ne 'none' -or $socketMounts.Count -ne 1 -or
+        $socketMounts[0].Type -ne 'volume' -or $socketMounts[0].RW -or $socketMounts[0].Name -ne $volume -or
+        @($sandboxInfo.Mounts | Where-Object { $_.Type -ne 'tmpfs' -and $_.Destination -ne '/run/artex-gateway' }).Count -ne 0) {
+        throw 'client sandbox has an unexpected network or mount'
+    }
+    $socketReady = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        docker exec $sandbox /bin/sh -c "test -S $socket" 2>$null
+        if ($LASTEXITCODE -eq 0) { $socketReady = $true; break }
+        Start-Sleep -Milliseconds 200
+    }
+    if (-not $socketReady) { throw 'database-backed gateway socket did not appear' }
+
+    $client = @'
+import socket, sys
+path, ip, pg, mode = sys.argv[1:5]
+def connect(authority):
+    conn = socket.socket(socket.AF_UNIX)
+    conn.settimeout(5)
+    conn.connect(path)
+    conn.sendall(f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode())
+    header = b""
+    while b"\r\n\r\n" not in header:
+        part = conn.recv(4096)
+        if not part: raise AssertionError("missing CONNECT response")
+        header += part
+    return conn, header.split(b"\r\n", 1)[0]
+if mode == "before":
+    conn, status = connect("target.test:18080")
+    assert b" 200 " in status, status
+    conn.sendall(b"GET / HTTP/1.1\r\nHost: target.test\r\nConnection: close\r\n\r\n")
+    response = b""
+    while b"\r\n\r\n" not in response:
+        part = conn.recv(4096)
+        if not part: raise AssertionError("missing target response")
+        response += part
+    assert b" 200 OK" in response.split(b"\r\n", 1)[0], response[:100]
+    conn.close()
+    for authority in (f"{ip}:18080", "other.test:18080", f"{pg}:5432"):
+        conn, status = connect(authority)
+        assert b" 403 " in status, (authority, status)
+        conn.close()
+else:
+    conn, status = connect("target.test:18080")
+    assert b" 403 " in status, status
+    conn.close()
+print("DB_GATEWAY_" + mode.upper() + "_OK")
+'@
+    $before = docker exec $sandbox /usr/local/bin/python3 -c $client $socket $targetIP $postgres before
+    Assert-Docker 'check approved and denied CONNECT before revocation'
+    if ($before -ne 'DB_GATEWAY_BEFORE_OK') { throw "unexpected initial gateway result: $before" }
+    docker exec $sandbox curl --silent --noproxy '*' --max-time 2 --output /dev/null "http://${targetIP}:18080/" 2>$null
+    if ($LASTEXITCODE -eq 0) { throw 'networkless client reached target directly' }
+
+    $revoked = docker run --rm --pull=never --network $network --read-only --cap-drop=ALL `
+        --security-opt=no-new-privileges:true --user 10001:10001 --memory=256m --pids-limit=64 `
+        -e ARTEX_PG_DSN=$dsn $GatewayImage --action=revoke "--campaign=$campaignID" "--rule=$hostRuleID"
+    Assert-Docker 'revoke synthetic hostname authorization'
+    if ($revoked -ne 'REVOKED') { throw "unexpected revocation result: $revoked" }
+    $after = docker exec $sandbox /usr/local/bin/python3 -c $client $socket $targetIP $postgres after
+    Assert-Docker 'deny new CONNECT after revocation'
+    if ($after -ne 'DB_GATEWAY_AFTER_OK') { throw "unexpected revoked gateway result: $after" }
+    $audited = docker run --rm --pull=never --network $network --read-only --cap-drop=ALL `
+        --security-opt=no-new-privileges:true --user 10001:10001 --memory=256m --pids-limit=64 `
+        -e ARTEX_PG_DSN=$dsn $GatewayImage --action=audit "--campaign=$campaignID"
+    Assert-Docker 'read persisted denial audit'
+    if ([int]$audited -lt 1) { throw 'revoked CONNECT did not persist its denial audit' }
+    docker stop --time=1 $postgres 2>$null | Out-Null
+    Assert-Docker 'stop disposable PostgreSQL for policy outage check'
+    $outage = docker exec $sandbox /usr/local/bin/python3 -c $client $socket $targetIP $postgres after
+    Assert-Docker 'deny CONNECT while policy database is unavailable'
+    if ($outage -ne 'DB_GATEWAY_AFTER_OK') { throw "unexpected policy outage result: $outage" }
+    Write-Output 'DATABASE POLICY FIXTURE ONLY: approved Go CONNECT succeeded; direct IP, other hostname and PostgreSQL endpoint failed; revocation produced a denial row; policy-database outage denied a new connection.'
+} finally {
+    foreach ($name in $containers) { docker rm -f -v $name 2>$null | Out-Null }
+    if ($volumeCreated) { docker volume rm $volume 2>$null | Out-Null }
+    if ($networkCreated) { docker network rm $network 2>$null | Out-Null }
+}

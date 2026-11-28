@@ -1,0 +1,12 @@
+# Disposable database-backed gateway fixture. Never deploy this image.
+ARG GO_BUILDER_IMAGE=golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0
+FROM ${GO_BUILDER_IMAGE} AS build
+WORKDIR /src
+COPY . .
+ENV CGO_ENABLED=0
+RUN go build -trimpath -o /gateway-db-fixture ./networkgateway/testdata/dbfixture
+
+FROM scratch
+COPY --from=build /gateway-db-fixture /gateway-db-fixture
+USER 10001:10001
+ENTRYPOINT ["/gateway-db-fixture"]
