@@ -176,3 +176,20 @@ func TestAuditTargetDropsMalformedInput(t *testing.T) {
 		t.Fatalf("valid destination was not normalized: %q", got)
 	}
 }
+
+func TestGateRedactsInvalidNetworkInAudit(t *testing.T) {
+	var observed Denial
+	gate, err := New(&fixtureSource{}, &fixtureResolver{}, &net.Dialer{}, func(_ context.Context, event Denial) error {
+		observed = event
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conn, err := gate.Dial(context.Background(), 71, "tcp\nsecret", "target.test:443"); conn != nil || !errors.Is(err, ErrDenied) {
+		t.Fatalf("invalid network was not denied: %v %v", conn, err)
+	}
+	if observed.Network != "invalid" || observed.Target != "target.test:443" || observed.Reason != "invalid-request" {
+		t.Fatalf("invalid network reached audit: %+v", observed)
+	}
+}

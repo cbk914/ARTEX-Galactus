@@ -17,7 +17,7 @@ func TestCampaignNetworkRulesMigrationPreservesPriorData(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() == "0016_campaign_network_rules.sql" || entry.Name() == "0017_network_direct_ip_intent.sql" || entry.Name() == "0018_chat_bridges.sql" {
+		if entry.Name() == "0016_campaign_network_rules.sql" || entry.Name() == "0017_network_direct_ip_intent.sql" || entry.Name() == "0018_chat_bridges.sql" || entry.Name() == "0019_campaign_network_denials.sql" {
 			continue
 		}
 		content, err := fs.ReadFile(migrationsFS(), entry.Name())
@@ -48,7 +48,7 @@ func TestCampaignNetworkRulesMigrationPreservesPriorData(t *testing.T) {
 	}
 	defer after.Close()
 	var count, version int
-	if err := after.QueryRow(`SELECT count(*), max(version) FROM schema_migrations`).Scan(&count, &version); err != nil || count != 18 || version != 18 {
+	if err := after.QueryRow(`SELECT count(*), max(version) FROM schema_migrations`).Scan(&count, &version); err != nil || count != 19 || version != 19 {
 		t.Fatalf("migration state %d/%d: %v", count, version, err)
 	}
 	var preserved string
@@ -69,7 +69,7 @@ func TestDirectIntentMigrationDefaultsToPeerOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() == "0017_network_direct_ip_intent.sql" || entry.Name() == "0018_chat_bridges.sql" {
+		if entry.Name() == "0017_network_direct_ip_intent.sql" || entry.Name() == "0018_chat_bridges.sql" || entry.Name() == "0019_campaign_network_denials.sql" {
 			continue
 		}
 		content, err := fs.ReadFile(migrationsFS(), entry.Name())

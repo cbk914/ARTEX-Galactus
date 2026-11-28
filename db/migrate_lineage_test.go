@@ -112,7 +112,7 @@ func TestConvertMainChatBridgeLineagePreservesData(t *testing.T) {
 	}
 	defer after.Close()
 	var count, version int
-	if err := after.QueryRow(`SELECT count(*), max(version) FROM schema_migrations`).Scan(&count, &version); err != nil || count != 18 || version != 18 {
+	if err := after.QueryRow(`SELECT count(*), max(version) FROM schema_migrations`).Scan(&count, &version); err != nil || count != 19 || version != 19 {
 		t.Fatalf("converted migration ledger %d/%d: %v", count, version, err)
 	}
 	var migratedApplied time.Time

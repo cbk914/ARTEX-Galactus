@@ -58,6 +58,9 @@ func New(source Source, resolver Resolver, dialer Dialer, audit Audit) (*Gate, e
 
 func (g *Gate) deny(campaignID int64, network, target, reason string) (net.Conn, error) {
 	target = auditTarget(target)
+	if network != "tcp" && network != "udp" {
+		network = "invalid"
+	}
 	auditCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := g.audit(auditCtx, Denial{campaignID, network, target, reason}); err != nil {
