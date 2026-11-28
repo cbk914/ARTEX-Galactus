@@ -151,14 +151,14 @@ try {
     $campaignID = [long]$parts[0]
     $hostRuleID = [long]$parts[1]
     if ($campaignID -le 0 -or $hostRuleID -le 0) { throw 'invalid synthetic decision identifiers' }
-	$gatewayRole = "artex_gateway_$suffix"
+	$gatewayRole = "artex_gateway_$campaignID"
 	$roleSQL = "REVOKE ALL ON DATABASE artex_gateway_fixture FROM PUBLIC; CREATE ROLE $gatewayRole LOGIN PASSWORD 'fixture'; GRANT CONNECT ON DATABASE artex_gateway_fixture TO $gatewayRole; GRANT USAGE ON SCHEMA public TO $gatewayRole; GRANT SELECT (id,deleted_at) ON tasks TO $gatewayRole; GRANT SELECT ON campaign_network_rules,campaign_network_rule_revocations TO $gatewayRole; GRANT INSERT ON campaign_network_denials TO $gatewayRole; GRANT USAGE ON SEQUENCE campaign_network_denials_id_seq TO $gatewayRole;"
 	docker exec $postgres psql -U postgres -d artex_gateway_fixture -v ON_ERROR_STOP=1 -c $roleSQL | Out-Null
 	Assert-Docker 'create restricted disposable gateway role'
 	$gatewayDSN = "postgres://${gatewayRole}:fixture@${postgres}:5432/artex_gateway_fixture?sslmode=disable"
 	$roleCheck = docker run --rm --pull=never --network $network --read-only --cap-drop=ALL `
 	    --security-opt=no-new-privileges:true --user 10001:10001 --memory=256m --pids-limit=64 `
-	    -e ARTEX_PG_DSN=$gatewayDSN $GatewayImage --action=privileges
+	    -e ARTEX_PG_DSN=$gatewayDSN $GatewayImage --action=privileges "--campaign=$campaignID"
 	Assert-Docker 'verify gateway database role privileges'
 	if ($roleCheck -ne 'ROLE_OK') { throw "unexpected gateway role check: $roleCheck" }
 	if ($BrokerImage) {
@@ -232,8 +232,15 @@ try {
 	    Assert-Docker 'grant synthetic excessive task read'
 	    Assert-ServiceRoleDenied $gatewayDSN "$gateway-task-read-rejected"
 	    docker exec $postgres psql -U postgres -d artex_gateway_fixture -v ON_ERROR_STOP=1 `
-	        -c "REVOKE SELECT ON tasks FROM $gatewayRole" | Out-Null
+	        -c "REVOKE SELECT ON tasks FROM $gatewayRole; GRANT SELECT (id,deleted_at) ON tasks TO $gatewayRole" | Out-Null
 	    Assert-Docker 'remove synthetic excessive task read'
+	    docker exec $postgres psql -U postgres -d artex_gateway_fixture -v ON_ERROR_STOP=1 `
+	        -c "GRANT TEMP ON DATABASE artex_gateway_fixture TO $gatewayRole" | Out-Null
+	    Assert-Docker 'grant synthetic temporary-table privilege'
+	    Assert-ServiceRoleDenied $gatewayDSN "$gateway-temp-rejected"
+	    docker exec $postgres psql -U postgres -d artex_gateway_fixture -v ON_ERROR_STOP=1 `
+	        -c "REVOKE TEMP ON DATABASE artex_gateway_fixture FROM $gatewayRole" | Out-Null
+	    Assert-Docker 'remove synthetic temporary-table privilege'
 	    Set-TestGatewayCredential $gatewayDSN
 	}
 

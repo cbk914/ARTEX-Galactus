@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -104,7 +105,7 @@ func serve(ctx context.Context, campaignID int64, dsnFile, socket string) error 
 	if err := conn.PingContext(checkCtx); err != nil {
 		return errors.New("database unavailable")
 	}
-	if err := verifyRestrictedRole(checkCtx, conn); err != nil {
+	if err := verifyRestrictedRole(checkCtx, conn, campaignID); err != nil {
 		return err
 	}
 	var live bool
@@ -126,10 +127,17 @@ func serve(ctx context.Context, campaignID int64, dsnFile, socket string) error 
 	return networkgateway.ServeUnix(ctx, socket, gateway)
 }
 
-func verifyRestrictedRole(ctx context.Context, conn *sql.DB) error {
+func verifyRestrictedRole(ctx context.Context, conn *sql.DB, campaignID int64) error {
 	var taskIDRead, taskDeletionRead, taskBroadRead, ruleRead, revocationRead, denialInsert, sequenceUse bool
-	var credentialRead, policyWrite, denialRead, denialWrite, schemaWrite bool
+	var credentialRead, policyWrite, denialRead, denialWrite, schemaWrite, campaignRole, rowSecurity bool
 	err := conn.QueryRowContext(ctx, `SELECT
+current_user=$1 AND NOT EXISTS (
+    SELECT 1 FROM pg_roles r WHERE r.rolname=current_user AND (r.rolsuper OR r.rolbypassrls))
+    AND NOT EXISTS (
+    SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member WHERE r.rolname=current_user),
+(SELECT count(*)=4 AND bool_and(c.relrowsecurity AND c.relowner<>(SELECT oid FROM pg_roles WHERE rolname=current_user))
+ FROM pg_class c WHERE c.oid IN ('tasks'::regclass,'campaign_network_rules'::regclass,
+    'campaign_network_rule_revocations'::regclass,'campaign_network_denials'::regclass)),
 has_column_privilege(current_user,'tasks','id','SELECT'),
 has_column_privilege(current_user,'tasks','deleted_at','SELECT'),
 has_table_privilege(current_user,'tasks','SELECT') OR EXISTS (
@@ -155,11 +163,14 @@ has_table_privilege(current_user,'task_credentials','SELECT') OR
 has_table_privilege(current_user,'campaign_network_denials','SELECT'),
 has_table_privilege(current_user,'campaign_network_denials','UPDATE') OR
     has_table_privilege(current_user,'campaign_network_denials','DELETE'),
-has_schema_privilege(current_user,'public','CREATE') OR
-    has_database_privilege(current_user,current_database(),'CREATE')`).Scan(
+has_database_privilege(current_user,current_database(),'CREATE') OR
+    has_database_privilege(current_user,current_database(),'TEMP') OR
+    EXISTS (SELECT 1 FROM pg_namespace n
+            WHERE has_schema_privilege(current_user,n.oid,'CREATE'))`, fmt.Sprintf("artex_gateway_%d", campaignID)).Scan(
+		&campaignRole, &rowSecurity,
 		&taskIDRead, &taskDeletionRead, &taskBroadRead, &ruleRead, &revocationRead, &denialInsert, &sequenceUse,
 		&credentialRead, &policyWrite, &denialRead, &denialWrite, &schemaWrite)
-	if err != nil || !taskIDRead || !taskDeletionRead || taskBroadRead || !ruleRead || !revocationRead || !denialInsert || !sequenceUse ||
+	if err != nil || !campaignRole || !rowSecurity || !taskIDRead || !taskDeletionRead || taskBroadRead || !ruleRead || !revocationRead || !denialInsert || !sequenceUse ||
 		credentialRead || policyWrite || denialRead || denialWrite || schemaWrite {
 		return errors.New("campaign gateway database role violates restricted policy")
 	}

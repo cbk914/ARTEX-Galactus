@@ -87,11 +87,21 @@ WHERE campaign_id=$1 AND reason='hostname-not-authorized' AND target='target.tes
 		}
 		fmt.Println(count)
 	case "privileges":
+		if *campaign <= 0 {
+			log.Fatal("synthetic campaign required")
+		}
 		store := openExisting(ctx, dsn)
 		defer store.Close()
 		var taskIDRead, taskDeletionRead, taskBroadRead, ruleRead, revocationRead, denialInsert, sequenceUse bool
-		var credentialRead, ruleWrite, denialRead, denialWrite bool
+		var credentialRead, ruleWrite, denialRead, denialWrite, campaignRole, rowSecurity, schemaWrite bool
 		if err := store.QueryRowContext(ctx, `SELECT
+current_user=$1 AND NOT EXISTS (
+    SELECT 1 FROM pg_roles r WHERE r.rolname=current_user AND (r.rolsuper OR r.rolbypassrls))
+    AND NOT EXISTS (
+    SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member WHERE r.rolname=current_user),
+(SELECT count(*)=4 AND bool_and(c.relrowsecurity AND c.relowner<>(SELECT oid FROM pg_roles WHERE rolname=current_user))
+ FROM pg_class c WHERE c.oid IN ('tasks'::regclass,'campaign_network_rules'::regclass,
+    'campaign_network_rule_revocations'::regclass,'campaign_network_denials'::regclass)),
 has_column_privilege(current_user,'tasks','id','SELECT'),
 has_column_privilege(current_user,'tasks','deleted_at','SELECT'),
 has_table_privilege(current_user,'tasks','SELECT') OR EXISTS (
@@ -106,13 +116,18 @@ has_sequence_privilege(current_user,'campaign_network_denials_id_seq','USAGE'),
 has_table_privilege(current_user,'task_credentials','SELECT'),
 has_table_privilege(current_user,'campaign_network_rules','INSERT'),
 has_table_privilege(current_user,'campaign_network_denials','SELECT'),
-has_table_privilege(current_user,'campaign_network_denials','UPDATE')`).Scan(
+has_table_privilege(current_user,'campaign_network_denials','UPDATE'),
+has_database_privilege(current_user,current_database(),'CREATE') OR
+    has_database_privilege(current_user,current_database(),'TEMP') OR
+    EXISTS (SELECT 1 FROM pg_namespace n
+            WHERE has_schema_privilege(current_user,n.oid,'CREATE'))`, fmt.Sprintf("artex_gateway_%d", *campaign)).Scan(
+			&campaignRole, &rowSecurity,
 			&taskIDRead, &taskDeletionRead, &taskBroadRead, &ruleRead, &revocationRead, &denialInsert, &sequenceUse,
-			&credentialRead, &ruleWrite, &denialRead, &denialWrite); err != nil {
+			&credentialRead, &ruleWrite, &denialRead, &denialWrite, &schemaWrite); err != nil {
 			log.Fatal("synthetic gateway privilege check failed: ", err)
 		}
-		if !taskIDRead || !taskDeletionRead || taskBroadRead || !ruleRead || !revocationRead || !denialInsert || !sequenceUse ||
-			credentialRead || ruleWrite || denialRead || denialWrite {
+		if !campaignRole || !rowSecurity || !taskIDRead || !taskDeletionRead || taskBroadRead || !ruleRead || !revocationRead || !denialInsert || !sequenceUse ||
+			credentialRead || ruleWrite || denialRead || denialWrite || schemaWrite {
 			log.Fatal("synthetic gateway role has missing or excessive privileges")
 		}
 		fmt.Println("ROLE_OK")

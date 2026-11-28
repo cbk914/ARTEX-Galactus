@@ -163,7 +163,7 @@ func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 		{13, "0013_lesson_evidence_history.sql"}, {14, "0014_bedrock_gateway_profiles.sql"},
 		{15, "0015_session_revocations.sql"}, {16, "0016_campaign_network_rules.sql"},
 		{17, "0017_network_direct_ip_intent.sql"}, {18, "0018_chat_bridges.sql"},
-		{19, "0019_campaign_network_denials.sql"}}
+		{19, "0019_campaign_network_denials.sql"}, {20, "0020_campaign_gateway_rls.sql"}}
 	if len(applied) != len(want) {
 		t.Fatalf("schema_migrations = %+v, want versions 1 to %d", applied, len(want))
 	}
