@@ -37,6 +37,31 @@ func TestBrokerStatusIsBodylessAndDoesNotCreateSandbox(t *testing.T) {
 	}
 }
 
+func TestBrokerStatusFailsClosedAfterAmbiguousCreation(t *testing.T) {
+	engine := &fakeEngine{failure: "volume-create"}
+	broker, err := New(engine, testImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := newHTTPHandler(broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := brokerRequest(t, handler, http.MethodGet, "/v1/status", ""); got.Code != http.StatusNoContent {
+		t.Fatalf("initial status = %d", got.Code)
+	}
+	if got := brokerRequest(t, handler, http.MethodPost, "/v1/sandboxes", `{"campaign_id":42}`); got.Code != http.StatusServiceUnavailable {
+		t.Fatalf("ambiguous create status = %d", got.Code)
+	}
+	got := brokerRequest(t, handler, http.MethodGet, "/v1/status", "")
+	if got.Code != http.StatusServiceUnavailable || got.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unsafe broker status = %d cache-control = %q", got.Code, got.Header().Get("Cache-Control"))
+	}
+	if strings.Contains(got.Body.String(), "volume") || strings.Contains(got.Body.String(), broker.owner) {
+		t.Fatalf("status exposed broker internals: %q", got.Body.String())
+	}
+}
+
 func TestBrokerHTTPUsesOpaqueHandleWithoutCampaignSelectorOnRun(t *testing.T) {
 	engine := &fakeEngine{}
 	broker, err := New(engine, testImage)

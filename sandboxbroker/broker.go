@@ -84,6 +84,13 @@ type Broker struct {
 	byCampaign     map[int64]string
 }
 
+// ready reports whether the broker can safely accept new sandbox creation.
+func (b *Broker) ready() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.creationUnsafe
+}
+
 func New(engine Engine, image string) (*Broker, error) {
 	owner, err := randomHex(16)
 	if err != nil {
