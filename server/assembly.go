@@ -229,8 +229,9 @@ func seedPrompts(pg *db.DB) {
 // edits survive restart) and wires the DB tools table into the agent runtime: at
 // tool-assembly time each built-in tool is filtered by its agent binding / enabled
 // flag and, if kept, wrapped so the model sees the DB-overridden description/schema
-// and default params get injected. MCP/skill/host tools have no row and pass through.
-func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
+// and default params get injected. MCP/skill/host tools have no row and pass through,
+// except host interactive shells in campaign-isolated mode.
+func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, taskIsolation func() bool) {
 	agent.SetFindingTrafficBindingEnabled(func() bool { return pg.GetBool(settingAgentTrafficBinding, false) })
 	agent.SetTrafficCaptureEnabled(func() bool { return pg.GetBool(settingTrafficCapture, false) })
 	// Seed the built-in domain tools (first-insert only; DO NOTHING preserves edits).
@@ -259,6 +260,10 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	// without ever referencing a tool that isn't injected (§14.1/§14.2).
 	const bashInteractiveShellNote = "\n\nPrograms that need [interactive input] (msfconsole / interactive ssh login / REPLs like mysql, psql, python / password or yes/no prompts / nc reverse shells) must not use Bash (it has no stdin and would hang); open an interactive session with shell_open instead (and shell_close when done). One-shot, non-interactive commands still use Bash."
 	agent.SetToolResolve(func(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
+		isolated := taskIsolation != nil && taskIsolation()
+		if isolated {
+			tools = withoutHostShellSessions(tools)
+		}
 		rows, err := pg.ListTools()
 		if err != nil {
 			log.Printf("[tools] failed to read tools table, passing through with code defaults: %v", err)
@@ -327,11 +332,10 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 				}
 			}
 		}
-		// interactive shell: gated purely by the agent's interactive_shell flag (like
-		// web_search), NOT by tools-table binding. Orchestration-only agents (auto,
-		// mainagent) have no shell execution tools and never receive shell_* even if
-		// an older DB had interactive_shell=true. See docs/interactive-shell-design.md §14.2.
-		if agentKey != "auto" && agentKey != "mainagent" && !actool.InteractiveShellDisabled() {
+		// Interactive shell requires the agent flag and an ordinary, non-isolated
+		// execution mode. Orchestration-only agents never receive host shell tools.
+		// See docs/interactive-shell-design.md §14.2.
+		if !isolated && agentKey != "auto" && agentKey != "mainagent" && !actool.InteractiveShellDisabled() {
 			if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil && a.InteractiveShell {
 				out = append(out, actool.ShellSessionTools()...)
 				for i, t := range out {
@@ -344,6 +348,20 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		}
 		return out
 	})
+}
+
+// withoutHostShellSessions drops Norma's host-backed interactive shell tools
+// before catalog lookup, including when the catalog is unavailable.
+func withoutHostShellSessions(tools []actool.CoreTool) []actool.CoreTool {
+	out := make([]actool.CoreTool, 0, len(tools))
+	for _, t := range tools {
+		switch t.Name() {
+		case "shell_open", "shell_send", "shell_read", "shell_close", "shell_list":
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 func contains(ss []string, v string) bool {

@@ -32,7 +32,7 @@ func TestWireTools(t *testing.T) {
 	}
 	defer pg.Close()
 
-	wireTools(pg, nil) // nil domainReg: test only covers filter/decoration, not injection
+	wireTools(pg, nil, nil) // nil domainReg: test only covers filter/decoration, not injection
 	t.Cleanup(func() { agent.SetToolResolve(nil) })
 	// Prevent interactive-shell Bash decoration: if the worker agent has
 	// interactive_shell=true in the DB, ToolResolve would append a note to
@@ -106,6 +106,46 @@ func TestWireTools(t *testing.T) {
 	conf, _ := itemProps(sc)["confidence"].(map[string]any)
 	if conf == nil || conf["default"] != "inferred" {
 		t.Errorf("confidence.default = %v, want inferred", conf["default"])
+	}
+}
+
+func TestWireToolsRefusesHostShellSessionsDuringTaskIsolation(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = pg.Close() })
+	a, err := pg.GetAgentByKey("worker")
+	if err != nil || a == nil {
+		t.Fatalf("load worker: %v", err)
+	}
+	if err := pg.SetAgentInteractiveShell(a.Key, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.SetAgentInteractiveShell(a.Key, a.InteractiveShell) })
+	t.Setenv("AGENT_CORE_DISABLE_INTERACTIVE_SHELL", "0")
+	base := append(actool.DefaultTools(), actool.ShellSessionTools()...)
+	wireTools(pg, nil, func() bool { return true })
+	t.Cleanup(func() { agent.SetToolResolve(nil) })
+	isolated := names(agent.ToolResolve()(context.Background(), a.Key, base))
+	for _, shell := range actool.ShellSessionTools() {
+		if _, ok := isolated[shell.Name()]; ok {
+			t.Errorf("isolated worker retained %s", shell.Name())
+		}
+	}
+	if _, ok := isolated["Bash"]; !ok {
+		t.Fatal("isolated worker lost broker-routable Bash")
+	}
+	wireTools(pg, nil, func() bool { return false })
+	ordinary := names(agent.ToolResolve()(context.Background(), a.Key, actool.DefaultTools()))
+	for _, shell := range actool.ShellSessionTools() {
+		if _, ok := ordinary[shell.Name()]; !ok {
+			t.Errorf("ordinary worker lost %s", shell.Name())
+		}
 	}
 }
 

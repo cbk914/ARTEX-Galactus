@@ -148,6 +148,8 @@ ARTEX-001/005 staged MCP launch guard: when a task sandbox controller is install
 
 ARTEX-001/005 staged conversation guard: with a task sandbox controller installed, top-level message submission, scheduled conversation turns and session uploads now refuse host execution or writes. Custom command and Python tools reject conversation-attributed calls before reaching the host or task broker. Focused synthetic tests observed no host marker for command and Python calls and an HTTP 503 for session upload in a disposable, network-disconnected Go image. The `server` package suite and `go vet ./server` passed there; PostgreSQL-backed cases were not exercised. The ordinary mode is unchanged. This guard does not provide sandbox-backed conversation execution or cover every remaining process, file and browser path; ARTEX-001/005 remain open.
 
+ARTEX-001/005 staged interactive-shell guard: tool resolution now removes Norma's five host-backed `shell_*` tools when a task sandbox controller is installed, including on a catalog read failure, and does not inject them from the agent's `interactive_shell` flag. A focused test used Norma's current tool inventory; a disposable PostgreSQL integration test enabled the flag and verified that isolated resolution had no shell-session tools while ordinary resolution retained them. No operational controller is installed and no sandbox-backed interactive shell exists, so the P0 findings remain open.
+
 ## ARTEX-009 partial authorization model
 
 Latest local commits: `fb67e34` (policy evaluator and migration 17) and `082f14a` (authenticated operator API). Both are staged implementation steps; execution enforcement remains open.
