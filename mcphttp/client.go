@@ -84,7 +84,8 @@ type Client struct {
 	streamBody   io.ReadCloser
 	streamCancel context.CancelFunc
 	streamDone   chan struct{}
-	legacyMu     sync.Mutex
+	legacySlot   chan struct{}
+	callTimeout  time.Duration
 	pendingMu    sync.Mutex
 	pending      map[int]chan *rpcResponse
 	streamErr    chan error
@@ -200,10 +201,15 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	return c, nil
 }
 
-// NewSSE connects to the legacy MCP SSE transport: a long-lived GET /sse
-// announces a per-session POST /message endpoint, while JSON-RPC responses are
-// delivered asynchronously as SSE message events.
+// NewSSE connects to the legacy MCP SSE transport with the default 120-second
+// per-call timeout.
 func NewSSE(ctx context.Context, server, sseURL string, headers map[string]string, insecure bool) (*Client, error) {
+	return NewSSEWithTimeout(ctx, server, sseURL, headers, insecure, 0)
+}
+
+// NewSSEWithTimeout uses a long-lived GET /sse stream and a per-session POST
+// endpoint. timeoutSeconds bounds each JSON-RPC call; 0 uses 120 seconds.
+func NewSSEWithTimeout(ctx context.Context, server, sseURL string, headers map[string]string, insecure bool, timeoutSeconds int) (*Client, error) {
 	cleanHeaders, err := normalizeHeaders(headers)
 	if err != nil {
 		return nil, err
@@ -216,8 +222,16 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	if insecure {
 		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
+	callTimeout := mcpSSEEndpointTimeout
+	if timeoutSeconds > 0 {
+		callTimeout = time.Duration(timeoutSeconds) * time.Second
+		if callTimeout <= 0 {
+			return nil, fmt.Errorf("mcp sse timeout_seconds is too large")
+		}
+	}
 	streamCtx, cancel := context.WithCancel(context.Background())
-	handshakeCtx, cancelHandshake := context.WithTimeout(ctx, mcpSSEEndpointTimeout)
+	handshakeTimeout := min(callTimeout, mcpSSEEndpointTimeout)
+	handshakeCtx, cancelHandshake := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancelHandshake()
 	// The caller's context and the hard ceiling bound endpoint discovery. The SSE
 	// stream must survive that context so later tool calls can reuse it.
@@ -282,6 +296,8 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		streamBody:   resp.Body,
 		streamCancel: cancel,
 		streamDone:   make(chan struct{}),
+		legacySlot:   make(chan struct{}, 1),
+		callTimeout:  callTimeout,
 		pending:      make(map[int]chan *rpcResponse),
 		streamErr:    make(chan error, 1),
 		protocol:     legacySSEProtocolVersion,
@@ -667,10 +683,15 @@ func decodeRPC(r io.Reader) (*rpcResponse, error) {
 // legacyRoundTrip posts to the endpoint announced by GET /sse. The HTTP POST
 // only acknowledges receipt; the JSON-RPC response arrives on the SSE stream.
 func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectResp bool) (*rpcResponse, error) {
-	// Serializing calls keeps the first implementation deterministic while the
-	// shared SSE reader still handles asynchronous delivery.
-	c.legacyMu.Lock()
-	defer c.legacyMu.Unlock()
+	// Include time spent waiting for another call in this request's deadline.
+	callCtx, cancel := context.WithTimeout(ctx, c.callTimeout)
+	defer cancel()
+	select {
+	case c.legacySlot <- struct{}{}:
+		defer func() { <-c.legacySlot }()
+	case <-callCtx.Done():
+		return nil, callCtx.Err()
+	}
 
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -688,7 +709,7 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 			c.pendingMu.Unlock()
 		}()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.messageURL, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, c.messageURL, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
@@ -713,8 +734,8 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 		return response, nil
 	case err := <-c.streamErr:
 		return nil, fmt.Errorf("mcp sse stream: %w", err)
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	case <-callCtx.Done():
+		return nil, callCtx.Err()
 	}
 }
 

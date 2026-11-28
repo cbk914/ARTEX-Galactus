@@ -48,7 +48,7 @@ func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege, taskIs
 		if m.URL == "" {
 			return nil, fmt.Errorf("sse transport is missing a URL")
 		}
-		return mcphttp.NewSSE(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure)
+		return mcphttp.NewSSEWithTimeout(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure, m.TimeoutSeconds)
 	default:
 		return nil, fmt.Errorf("unknown transport %q", m.Transport)
 	}

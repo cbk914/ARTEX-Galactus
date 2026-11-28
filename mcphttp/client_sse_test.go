@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -151,6 +152,93 @@ func TestReadSSEEndpointRejectsLongLine(t *testing.T) {
 	}
 }
 
+func TestLegacySSECallTimeoutIncludesQueuedWait(t *testing.T) {
+	messages := make(chan []byte, 4)
+	calls := make(chan rpcRequest, 4)
+	var callCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sse":
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: endpoint\ndata: http://%s/message\n\n", r.Host)
+			w.(http.Flusher).Flush()
+			for {
+				select {
+				case payload := <-messages:
+					fmt.Fprintf(w, "event: message\ndata: %s\n\n", payload)
+					w.(http.Flusher).Flush()
+				case <-r.Context().Done():
+					return
+				}
+			}
+		case "/message":
+			var req rpcRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, "invalid request", http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			if req.ID == 0 {
+				return
+			}
+			if req.Method == "tools/call" {
+				calls <- req
+				if callCount.Add(1) == 1 {
+					return // first call deliberately never receives a response
+				}
+			}
+			result := json.RawMessage(`{}`)
+			if req.Method == "tools/call" {
+				result = json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`)
+			}
+			payload, _ := json.Marshal(rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result})
+			messages <- payload
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	initCtx, cancelInit := context.WithTimeout(context.Background(), 5*time.Second)
+	c, err := NewSSEWithTimeout(initCtx, "test", srv.URL+"/sse", nil, false, 1)
+	cancelInit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	firstErr := make(chan error, 1)
+	go func() { _, err := c.Call(context.Background(), "slow", nil); firstErr <- err }()
+	select {
+	case <-calls:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow call did not reach server")
+	}
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancelShort()
+	start := time.Now()
+	if _, err := c.Call(shortCtx, "queued", nil); err != context.DeadlineExceeded {
+		t.Fatalf("queued call error = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("queued call exceeded its context deadline: %s", elapsed)
+	}
+	select {
+	case <-calls:
+		t.Fatal("timed-out queued call reached the server")
+	default:
+	}
+	select {
+	case err := <-firstErr:
+		if err != context.DeadlineExceeded {
+			t.Fatalf("configured timeout error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("configured call timeout was ignored")
+	}
+	if got, err := c.Call(context.Background(), "fast", nil); err != nil || got != "ok" {
+		t.Fatalf("later legitimate call = %q, %v", got, err)
+	}
+}
+
 func TestReadSSEEndpointSameOrigin(t *testing.T) {
 	base, err := url.Parse("https://mcp.example.com:8443/sse")
 	if err != nil {
@@ -225,6 +313,24 @@ func TestLegacySSEEndpointWaitHonorsContext(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("endpoint wait ignored context deadline: %s", elapsed)
+	}
+}
+
+func TestLegacySSEEndpointWaitHonorsConfiguredTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, ": waiting for endpoint\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	start := time.Now()
+	if c, err := NewSSEWithTimeout(context.Background(), "test", srv.URL, nil, false, 1); err == nil {
+		_ = c.Close()
+		t.Fatal("accepted a stream without an endpoint")
+	}
+	if elapsed := time.Since(start); elapsed < 800*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("configured endpoint timeout elapsed in %s, want about one second", elapsed)
 	}
 }
 

@@ -890,7 +890,7 @@ type MCPServer struct {
 	URL            string          `json:"url,omitempty"`
 	Enabled        bool            `json:"enabled"`
 	Insecure       bool            `json:"insecure"`        // http: skip TLS cert verification (self-signed servers, issue #108)
-	TimeoutSeconds int             `json:"timeout_seconds"` // http: per-request timeout in seconds; 0 = default 120
+	TimeoutSeconds int             `json:"timeout_seconds"` // http/sse: per-request timeout in seconds; 0 = default 120
 	LastConnectAt  *time.Time      `json:"last_connect_at,omitempty"`
 	LastConnectOK  *bool           `json:"last_connect_ok,omitempty"`
 	LastConnectErr *string         `json:"last_connect_err,omitempty"`
