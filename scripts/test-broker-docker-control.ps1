@@ -113,9 +113,15 @@ try {
     if ($second.handle.Length -ne 64 -or $second.handle -eq $first.handle) { throw 'second campaign handle invalid' }
     if ($BrowserSmoke) {
         Write-Output 'Checking the disposable campaign browser profile.'
-        $browserJS = 'const {chromium}=require("/usr/local/lib/node_modules/@playwright/mcp/node_modules/playwright-core");(async()=>{if(process.env.HOME!=="/campaign"||process.env.TMPDIR!=="/tmp")throw new Error("browser home is not private");const c=await chromium.launchPersistentContext("/campaign/browser-profile",{headless:true});try{const p=await c.newPage();await p.goto("data:text/html,<title>local</title><h1>ARTEX</h1>");const shot=await p.screenshot();if(await p.title()!=="local"||shot.length===0)throw new Error("local browser capture failed");console.log("browser-private-ok")}finally{await c.close()}})().catch(e=>{console.error(e.message);process.exit(1)})'
+        $browserJS = 'const {chromium}=require("/usr/local/lib/node_modules/@playwright/mcp/node_modules/playwright-core");(async()=>{if(process.env.HOME!=="/campaign"||process.env.TMPDIR!=="/tmp")throw new Error("browser home is not private");const c=await chromium.launchPersistentContext("/campaign/browser-profile",{headless:true,timeout:20000});try{const p=await c.newPage();await p.goto("data:text/html,<title>local</title><h1>ARTEX</h1>");const shot=await p.screenshot();if(await p.title()!=="local"||shot.length===0)throw new Error("local browser capture failed");console.log("browser-private-ok")}finally{await c.close()}})().catch(e=>{console.error(e.message);process.exit(1)})'
         $browserBody = @{ command = "node -e '$browserJS'" } | ConvertTo-Json -Compress
-        $browser = Invoke-Broker 'POST' "/v1/sandboxes/$($first.handle)/run" $browserBody | ConvertFrom-Json
+        $browserTimer = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            $browser = Invoke-Broker 'POST' "/v1/sandboxes/$($first.handle)/run" $browserBody | ConvertFrom-Json
+        } catch {
+            throw "browser capture request failed after $($browserTimer.Elapsed.TotalSeconds.ToString('F1')) seconds: $_"
+        }
+        Write-Output "Browser capture completed in $($browserTimer.Elapsed.TotalSeconds.ToString('F1')) seconds."
         if ($browser.output.Trim() -ne 'browser-private-ok') { throw "sandbox browser capture failed: $($browser.output)" }
         $profile = Invoke-Broker 'POST' "/v1/sandboxes/$($first.handle)/run" '{"command":"test -d /campaign/browser-profile && test -n \"$(ls -A /campaign/browser-profile)\" && printf profile-private"}' | ConvertFrom-Json
         if ($profile.output -ne 'profile-private') { throw 'browser profile was not retained inside its campaign' }
