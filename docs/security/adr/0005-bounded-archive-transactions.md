@@ -139,3 +139,11 @@ migration path.
 No current test or static limit is by itself evidence of transaction-wide
 consistency. Do not deploy the new format or delete old packages until the
 recovery and compatibility tests pass.
+
+The local restore extractor now detects in-place package mutation between its
+initial checksum pass and extraction by hashing the compressed bytes actually
+consumed, including any unread suffix. A stored restore job must provide a
+valid SHA-256 digest. The extracted tree remains private until this final
+comparison succeeds. This closes that specific input race in synthetic tests;
+it does not establish a consistent source/database generation at packaging
+time or atomic installation across the filesystem and PostgreSQL.
