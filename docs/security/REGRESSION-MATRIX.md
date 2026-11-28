@@ -144,6 +144,8 @@ Local prototype commit: `7f5e525`.
 
 `scripts/test-campaign-network-isolation.ps1` passed on Docker Desktop with two unique internal networks and three disposable local-image containers. The campaign sandbox reached only its gateway fixture, the dual-network gateway reached a synthetic target, and direct sandbox TCP to the target IP and TEST-NET failed. Inspection found no default route, no persistent mounts and no unexpected network members; the script removed its containers and networks. This checks topology feasibility, not policy enforcement or host-bridge confinement. The fixture is separate from the staged CONNECT package and the actual broker still creates `--network=none` sandboxes.
 
+ARTEX-001/005 staged MCP launch guard: when a task sandbox controller is installed, `connectMCP` refuses `stdio` transport before spawning its host process. The same check covers per-run tool assembly and direct discovery; an explicit error replaces an unsafe host launch. A synthetic regression observed no host marker in isolated mode and a launched command in the existing mode. The offline `server` package suite passed from a binary readable by the executor UID, and `go vet ./server` passed. The default server does not install the controller, and HTTP/SSE MCP, chat, interactive sessions and other host process routes still need their own boundary. ARTEX-001/005 remain open.
+
 ## ARTEX-009 partial authorization model
 
 Latest local commits: `fb67e34` (policy evaluator and migration 17) and `082f14a` (authenticated operator API). Both are staged implementation steps; execution enforcement remains open.

@@ -21,9 +21,12 @@ type mcpClient interface {
 }
 
 // connectMCP dials one MCP server per its transport. Callers must Close the client.
-func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpClient, error) {
+func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege, taskIsolation bool) (mcpClient, error) {
 	switch m.Transport {
 	case "stdio":
+		if taskIsolation {
+			return nil, fmt.Errorf("stdio MCP is unavailable while campaign isolation is active: sandbox-backed MCP transport is required")
+		}
 		if m.Command == "" {
 			return nil, fmt.Errorf("stdio transport is missing a command")
 		}
@@ -54,7 +57,7 @@ func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpCl
 // discoverAndCacheMCP connects to one MCP, lists its tools, and persists the tool
 // names to mcp_tools_cache so the UI shows them without a live connection.
 func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error {
-	cl, err := connectMCP(ctx, m, s.execPriv)
+	cl, err := connectMCP(ctx, m, s.execPriv, s.taskSandboxes != nil)
 	if err != nil {
 		_ = s.m.pg.UpdateMCPHealth(m.ID, false, err.Error())
 		return err
