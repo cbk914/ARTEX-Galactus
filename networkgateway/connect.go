@@ -49,8 +49,8 @@ type Gateway struct {
 	slots      chan struct{}
 }
 
-// New binds every request on this gateway instance to one campaign. A future
-// broker must bind its listener to only that campaign's private network.
+// New binds every request on this gateway instance to one campaign. A broker
+// must bind its listener to only that campaign's private transport.
 func New(campaignID int64, gate DialGate, audit networkpolicy.Audit, limits Limits) (*Gateway, error) {
 	if campaignID <= 0 || gate == nil || audit == nil {
 		return nil, errors.New("gateway requires a campaign, policy gate and audit sink")
@@ -125,6 +125,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.auditEvent("client-deadline-unavailable")
 		return
 	}
+	go func() {
+		<-ctx.Done()
+		_ = client.Close()
+		_ = peer.Close()
+	}()
 	if _, err := buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
