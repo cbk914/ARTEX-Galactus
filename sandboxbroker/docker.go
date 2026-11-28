@@ -21,7 +21,7 @@ import (
 const (
 	sandboxUser = "10001:10001"
 	memoryLimit = int64(256 << 20)
-	pidLimit    = int64(64)
+	pidLimit    = int64(128)
 	nanoCPUs    = int64(500_000_000)
 )
 
@@ -236,7 +236,7 @@ func (d *DockerEngine) Create(ctx context.Context, spec Spec) (string, error) {
 	args := []string{
 		"create", "--pull=never", "--name", spec.Name, "--label=" + ownershipLabel + "=" + spec.Token, "--label=" + ownerLabel + "=" + spec.Owner,
 		"--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
-		"--user=" + sandboxUser, "--memory=256m", "--memory-swap=256m", "--cpus=0.5", "--pids-limit=64",
+		"--user=" + sandboxUser, "--memory=256m", "--memory-swap=256m", "--cpus=0.5", "--pids-limit=128",
 		"--ulimit=nofile=1024:1024",
 		"--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m,uid=10001,gid=10001,mode=0700",
 		"--tmpfs=/campaign:rw,nosuid,nodev,noexec,size=128m,uid=10001,gid=10001,mode=0700",

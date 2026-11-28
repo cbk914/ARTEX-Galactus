@@ -2,6 +2,7 @@ param(
     [string]$BrokerImage = 'artex-galactus:broker-validation-20261127',
     [string]$SandboxImage = 'artex:local',
     [switch]$FileToolSmoke,
+    [switch]$BrowserSmoke,
     [switch]$RejectImageEnvironment
 )
 
@@ -110,6 +111,17 @@ try {
     if ($stdinRun.output -ne 'SYNTHETIC_STDIN') { throw 'sandbox stdin transfer returned unexpected output' }
     $second = Invoke-Broker 'POST' '/v1/sandboxes' '{"campaign_id":72}' | ConvertFrom-Json
     if ($second.handle.Length -ne 64 -or $second.handle -eq $first.handle) { throw 'second campaign handle invalid' }
+    if ($BrowserSmoke) {
+        Write-Output 'Checking the disposable campaign browser profile.'
+        $browserJS = 'const {chromium}=require("/usr/local/lib/node_modules/@playwright/mcp/node_modules/playwright-core");(async()=>{if(process.env.HOME!=="/campaign"||process.env.TMPDIR!=="/tmp")throw new Error("browser home is not private");const c=await chromium.launchPersistentContext("/campaign/browser-profile",{headless:true});try{const p=await c.newPage();await p.goto("data:text/html,<title>local</title><h1>ARTEX</h1>");const shot=await p.screenshot();if(await p.title()!=="local"||shot.length===0)throw new Error("local browser capture failed");console.log("browser-private-ok")}finally{await c.close()}})().catch(e=>{console.error(e.message);process.exit(1)})'
+        $browserBody = @{ command = "node -e '$browserJS'" } | ConvertTo-Json -Compress
+        $browser = Invoke-Broker 'POST' "/v1/sandboxes/$($first.handle)/run" $browserBody | ConvertFrom-Json
+        if ($browser.output.Trim() -ne 'browser-private-ok') { throw "sandbox browser capture failed: $($browser.output)" }
+        $profile = Invoke-Broker 'POST' "/v1/sandboxes/$($first.handle)/run" '{"command":"test -d /campaign/browser-profile && test -n \"$(ls -A /campaign/browser-profile)\" && printf profile-private"}' | ConvertFrom-Json
+        if ($profile.output -ne 'profile-private') { throw 'browser profile was not retained inside its campaign' }
+        $otherProfile = Invoke-Broker 'POST' "/v1/sandboxes/$($second.handle)/run" '{"command":"test ! -e /campaign/browser-profile && printf profile-isolated"}' | ConvertFrom-Json
+        if ($otherProfile.output -ne 'profile-isolated') { throw 'other campaign saw the browser profile' }
+    }
     if ($FileToolSmoke) {
         $workingDir = '/app/data/tasks/71/main'
         $fileRequest = @{ name = 'Write'; input = @{ file_path = "$workingDir/private.txt"; content = 'A_PRIVATE' }; working_dir = $workingDir; sandbox_dir = 'main'; max_output_chars = 30000 } | ConvertTo-Json -Depth 5 -Compress
@@ -210,6 +222,7 @@ try {
             throw "sandbox $id upload volume ownership does not match"
         }
         if ($info.HostConfig.NetworkMode -ne 'none' -or -not $info.HostConfig.ReadonlyRootfs -or
+            $info.HostConfig.PidsLimit -ne 128 -or
             $info.Config.User -ne '10001:10001' -or
             @($info.Mounts | Where-Object { $_.Type -ne 'tmpfs' -and $_.Destination -ne '/campaign/main/uploads' }).Count -ne 0) {
             throw "sandbox $id violated isolation policy"
@@ -228,10 +241,10 @@ try {
     if ($remainingUploads.Count -ne 1) {
         throw "explicit removal left $($remainingUploads.Count) campaign upload volumes"
     }
-    if ($FileToolSmoke) {
+    if ($FileToolSmoke -or $BrowserSmoke) {
         $reused = Invoke-Broker 'POST' '/v1/sandboxes' '{"campaign_id":71}' | ConvertFrom-Json
-        $empty = Invoke-Broker 'POST' "/v1/sandboxes/$($reused.handle)/run" '{"command":"test ! -e /campaign/main/private.txt && test ! -e /campaign/i3/private.txt && printf clean"}' | ConvertFrom-Json
-        if ($empty.output -ne 'clean') { throw 'recreated campaign retained old private file' }
+        $empty = Invoke-Broker 'POST' "/v1/sandboxes/$($reused.handle)/run" '{"command":"test ! -e /campaign/main/private.txt && test ! -e /campaign/i3/private.txt && test ! -e /campaign/browser-profile && printf clean"}' | ConvertFrom-Json
+        if ($empty.output -ne 'clean') { throw 'recreated campaign retained old private state' }
         Invoke-Broker 'DELETE' "/v1/sandboxes/$($reused.handle)" | Out-Null
     }
     $originalPayload = 'ORIGINAL'

@@ -95,7 +95,7 @@ func TestDockerCreateUsesFixedPolicy(t *testing.T) {
 		t.Fatalf("create: %q %v", got, err)
 	}
 	args := r.calls[0]
-	for _, flag := range []string{"--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--user=10001:10001", "--memory=256m", "--memory-swap=256m", "--cpus=0.5", "--pids-limit=64", "--tmpfs=/artifacts:rw,nosuid,nodev,noexec,size=64m,uid=0,gid=0,mode=0755", "--label=" + ownershipLabel + "=" + spec.Token, "--label=" + ownerLabel + "=" + spec.Owner} {
+	for _, flag := range []string{"--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--user=10001:10001", "--memory=256m", "--memory-swap=256m", "--cpus=0.5", "--pids-limit=128", "--tmpfs=/artifacts:rw,nosuid,nodev,noexec,size=64m,uid=0,gid=0,mode=0755", "--label=" + ownershipLabel + "=" + spec.Token, "--label=" + ownerLabel + "=" + spec.Owner} {
 		found := false
 		for _, arg := range args {
 			if arg == flag {
@@ -352,6 +352,8 @@ func TestDockerRejectsUnapprovedMountAndNetwork(t *testing.T) {
 		name  string
 		value any
 	}{
+		{"PidsLimit", int64(64)},
+		{"PidsLimit", int64(256)},
 		{"PidMode", "host"},
 		{"IpcMode", "host"},
 		{"UTSMode", "host"},

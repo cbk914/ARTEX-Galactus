@@ -34,7 +34,7 @@ try {
 
     $sandboxOptions = @('--rm', '--pull=never', '--network', 'none', '--read-only',
         '--cap-drop=ALL', '--security-opt=no-new-privileges:true', '--user', '10001:10001',
-        '--memory=256m', '--memory-swap=256m', '--cpus=0.5', '--pids-limit=64',
+        '--memory=256m', '--memory-swap=256m', '--cpus=0.5', '--pids-limit=128',
         '--tmpfs', '/campaign:rw,nosuid,nodev,noexec,size=128m,uid=10001,gid=10001,mode=0700',
         '--tmpfs', '/app/data:rw,nosuid,nodev,noexec,size=1m',
         '--tmpfs', '/app/keys:rw,nosuid,nodev,noexec,size=1m')
