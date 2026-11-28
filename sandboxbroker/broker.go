@@ -71,6 +71,13 @@ type sandbox struct {
 	opMu             sync.Mutex
 	poisoned         bool
 	containerRemoved bool
+	uploadBytes      int64
+	uploaded         map[string]uploadRecord
+}
+
+type uploadRecord struct {
+	size   int64
+	digest string
 }
 type Broker struct {
 	engine         Engine
@@ -225,7 +232,7 @@ func (b *Broker) Create(ctx context.Context, campaignID int64) (_ string, err er
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	b.byHandle[handle] = &sandbox{campaignID: campaignID, container: container, spec: spec}
+	b.byHandle[handle] = &sandbox{campaignID: campaignID, container: container, spec: spec, uploaded: make(map[string]uploadRecord)}
 	b.byCampaign[campaignID] = handle
 	committed = true
 	return handle, nil
@@ -424,6 +431,13 @@ func (b *Broker) PutUpload(ctx context.Context, handle, name string, input io.Re
 	if s.poisoned || !s.spec.UploadVolume {
 		return errors.New("sandbox upload volume unavailable")
 	}
+	if prior, exists := s.uploaded[name]; exists {
+		if prior.size != size || prior.digest != digest {
+			return errors.New("campaign upload name already bound to different content")
+		}
+	} else if len(s.uploaded) >= maxCampaignUploadFiles || size > maxCampaignUploadTotalBytes-s.uploadBytes {
+		return ErrCampaignUploadQuota
+	}
 	putCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	if err := b.engine.Verify(putCtx, s.container, s.spec); err != nil {
@@ -434,6 +448,10 @@ func (b *Broker) PutUpload(ctx context.Context, handle, name string, input io.Re
 	}
 	if err := putCtx.Err(); err != nil {
 		return errors.Join(err, b.retireLocked(handle, s))
+	}
+	if _, exists := s.uploaded[name]; !exists {
+		s.uploaded[name] = uploadRecord{size: size, digest: digest}
+		s.uploadBytes += size
 	}
 	return nil
 }

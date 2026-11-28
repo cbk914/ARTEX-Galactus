@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -278,6 +280,57 @@ func TestBrokerHTTPUploadAdmissionAndDigest(t *testing.T) {
 	handler.ServeHTTP(emptyResponse, emptyRequest)
 	if emptyResponse.Code != http.StatusCreated || engine.uploadsDelivered != 2 {
 		t.Fatalf("empty upload rejected: %d delivered=%d", emptyResponse.Code, engine.uploadsDelivered)
+	}
+}
+
+func TestBrokerHTTPUploadQuotaReportsBoundedRejection(t *testing.T) {
+	engine := &fakeEngine{}
+	broker, err := New(engine, testImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := newHTTPHandler(broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := broker.Create(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("a", 64)
+	for i := 0; i < 4; i++ {
+		if err := broker.PutUpload(context.Background(), handle, fmt.Sprintf("large-%d.txt", i), strings.NewReader("synthetic"), maxCampaignUploadBytes, digest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := engine.uploadsDelivered
+	request := httptest.NewRequest(http.MethodPut, "/v1/sandboxes/"+handle+"/uploads/extra.txt", strings.NewReader("x"))
+	request.Header.Set("Content-Type", "application/octet-stream")
+	request.Header.Set("X-Artex-SHA256", digest)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusRequestEntityTooLarge || engine.uploadsDelivered != before || strings.Contains(response.Body.String(), broker.owner) {
+		t.Fatalf("quota response = %d body = %q delivered = %d", response.Code, response.Body.String(), engine.uploadsDelivered)
+	}
+}
+
+type quotaResponseTransport struct{}
+
+func (quotaResponseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusRequestEntityTooLarge,
+		Body:       io.NopCloser(strings.NewReader(`{"error":"campaign upload quota exceeded"}`)),
+		Header:     make(http.Header),
+		Request:    req,
+	}, nil
+}
+
+func TestBrokerClientRecognizesUploadQuota(t *testing.T) {
+	client := &Client{http: &http.Client{Transport: quotaResponseTransport{}}}
+	key := strings.Repeat("a", 64)
+	err := client.PutUpload(context.Background(), key, "fixture.txt", strings.NewReader("x"), 1, key)
+	if !errors.Is(err, ErrCampaignUploadQuota) {
+		t.Fatalf("quota response: %v", err)
 	}
 }
 

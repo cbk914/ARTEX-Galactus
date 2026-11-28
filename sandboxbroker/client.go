@@ -190,7 +190,13 @@ func (c *Client) PutUpload(ctx context.Context, handle, name string, input io.Re
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, 1025))
-	if err != nil || len(data) > 1024 || response.StatusCode != http.StatusCreated {
+	if err != nil || len(data) > 1024 {
+		return errors.New("broker upload rejected")
+	}
+	if response.StatusCode == http.StatusRequestEntityTooLarge {
+		return ErrCampaignUploadQuota
+	}
+	if response.StatusCode != http.StatusCreated {
 		return errors.New("broker upload rejected")
 	}
 	var result struct {

@@ -3,6 +3,7 @@ package sandboxbroker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
 	"strings"
@@ -276,6 +277,62 @@ func (f *fakeEngine) PutUpload(_ context.Context, _ Spec, _ string, input io.Rea
 	}
 	_, err := io.Copy(io.Discard, io.LimitReader(input, size+1))
 	return err
+}
+
+func TestBrokerBoundsCampaignUploadVolumeAndPreservesIdenticalRetry(t *testing.T) {
+	engine := &fakeEngine{}
+	broker, err := New(engine, testImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := broker.Create(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("a", 64)
+	for i := 0; i < 4; i++ {
+		name := fmt.Sprintf("large-%d.txt", i)
+		if err := broker.PutUpload(context.Background(), handle, name, strings.NewReader("synthetic"), maxCampaignUploadBytes, digest); err != nil {
+			t.Fatalf("upload %d: %v", i, err)
+		}
+	}
+	if err := broker.PutUpload(context.Background(), handle, "large-0.txt", strings.NewReader("synthetic"), maxCampaignUploadBytes, digest); err != nil {
+		t.Fatalf("identical retry: %v", err)
+	}
+	if broker.byHandle[handle].uploadBytes != maxCampaignUploadTotalBytes {
+		t.Fatalf("identical retry changed accounting: %d", broker.byHandle[handle].uploadBytes)
+	}
+	before := engine.uploadsDelivered
+	if err := broker.PutUpload(context.Background(), handle, "overflow.txt", strings.NewReader("x"), 1, digest); !errors.Is(err, ErrCampaignUploadQuota) || engine.uploadsDelivered != before {
+		t.Fatalf("volume quota: err=%v delivered=%d", err, engine.uploadsDelivered)
+	}
+	if err := broker.PutUpload(context.Background(), handle, "large-0.txt", strings.NewReader("synthetic"), maxCampaignUploadBytes, strings.Repeat("b", 64)); err == nil || engine.uploadsDelivered != before {
+		t.Fatalf("name rebound to different content: err=%v delivered=%d", err, engine.uploadsDelivered)
+	}
+	if _, err := broker.Run(context.Background(), handle, "true"); err != nil {
+		t.Fatalf("quota rejection retired sandbox: %v", err)
+	}
+}
+
+func TestBrokerBoundsCampaignUploadFileCount(t *testing.T) {
+	engine := &fakeEngine{}
+	broker, err := New(engine, testImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := broker.Create(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("a", 64)
+	for i := 0; i < maxCampaignUploadFiles; i++ {
+		if err := broker.PutUpload(context.Background(), handle, fmt.Sprintf("small-%d.txt", i), strings.NewReader("x"), 1, digest); err != nil {
+			t.Fatalf("file %d: %v", i, err)
+		}
+	}
+	if err := broker.PutUpload(context.Background(), handle, "extra.txt", strings.NewReader("x"), 1, digest); !errors.Is(err, ErrCampaignUploadQuota) || engine.uploadsDelivered != maxCampaignUploadFiles {
+		t.Fatalf("file-count quota: err=%v delivered=%d", err, engine.uploadsDelivered)
+	}
 }
 func (f *fakeEngine) Remove(context.Context, string) error {
 	f.removed++

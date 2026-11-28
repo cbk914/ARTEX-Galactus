@@ -151,6 +151,10 @@ func newHTTPHandler(broker *Broker) (http.Handler, error) {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 		defer cancel()
 		if err := broker.PutUpload(ctx, r.PathValue("handle"), name, http.MaxBytesReader(w, r.Body, maxCampaignUploadBytes+1), r.ContentLength, digest); err != nil {
+			if errors.Is(err, ErrCampaignUploadQuota) {
+				writeBrokerError(w, http.StatusRequestEntityTooLarge, "campaign upload quota exceeded")
+				return
+			}
 			writeBrokerError(w, http.StatusServiceUnavailable, "campaign upload unavailable")
 			return
 		}

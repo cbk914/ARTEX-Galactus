@@ -14,7 +14,13 @@ import (
 )
 
 const maxCampaignUploadBytes = 512 << 20
+const maxCampaignUploadTotalBytes int64 = 2 << 30
+const maxCampaignUploadFiles = 256
 const uploadHelperLabel = "org.artex.sandbox.helper"
+
+// ErrCampaignUploadQuota means an authorized upload exceeded the sandbox's
+// fixed total-byte or file-count ceiling. The sandbox remains usable.
+var ErrCampaignUploadQuota = errors.New("campaign upload quota exceeded")
 
 var uploadDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 

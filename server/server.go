@@ -4578,6 +4578,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 					log.Printf("[task-sandbox] failed attachment turn cleanup task=%s: %v", t.ID, releaseErr)
 				}
 				s.finishTaskChat(t.ID, cancel)
+				if errors.Is(err, sandboxbroker.ErrCampaignUploadQuota) {
+					writeErr(w, http.StatusRequestEntityTooLarge, "campaign attachment storage quota exceeded")
+					return
+				}
 				writeErr(w, 400, "invalid or changed attachment")
 				return
 			}
