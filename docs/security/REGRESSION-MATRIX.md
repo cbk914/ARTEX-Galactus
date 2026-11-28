@@ -20,6 +20,8 @@ The initial baseline had no passing dynamic security regression. ARTEX-011 and A
 
 For each validated finding add root cause, affected files, remediation, test command and result, residual risk and commit. A skipped check remains skipped.
 
+Operational log minimization: integration commit `8fb92e4`, ported as `29b9d38`, removes task description and goal, unparseable seed text, seeded target URL, dropped-activity summary and free-form planner judgment from routine server logs. Task IDs, reason classes and counts remain for diagnosis; the agent-facing task context is unchanged. Focused Windows Go 1.26.11 `server` tests passed on both branches after the source changes, and a source search found no remaining uses of the removed log formats. This is a source-verified reduction in exposure, not a complete audit of database error strings, provider logs or third-party telemetry. No operational log history was altered.
+
 ## ARTEX-001/005 staged run directories
 
 The disposable `scripts/test-sandbox-upload-volume.ps1` fixture tested a prospective attachment transport on Docker Desktop. It created two uniquely named test volumes, populated only A with a 17 MiB written file extended sparsely to 512 MiB, and mounted each volume read-only at `/campaign/main/uploads` beneath its sandbox's private `/campaign` tmpfs. UID 10001 in A read the marker and the final byte of the large file but could not write to the volume; B saw neither file and could not write. The fixture removed its test containers and volumes. This establishes nested mount feasibility and 512 MiB file addressability, not a 512 MiB transfer benchmark. At that stage, the broker had no upload-volume lifecycle implementation.
