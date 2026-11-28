@@ -154,6 +154,10 @@ ARTEX-001/005 staged conversation guard: with a task sandbox controller installe
 
 ARTEX-001/005 staged interactive-shell guard: tool resolution now removes Norma's five host-backed `shell_*` tools when a task sandbox controller is installed, including on a catalog read failure, and does not inject them from the agent's `interactive_shell` flag. A focused test used Norma's current tool inventory; a disposable PostgreSQL integration test enabled the flag and verified that isolated resolution had no shell-session tools while ordinary resolution retained them. No operational controller is installed and no sandbox-backed interactive shell exists, so the P0 findings remain open.
 
+## ARTEX-004 policy freshness during DNS (2026-11-28)
+
+A synthetic resolver revoked the hostname rule, expired it or made the policy source unavailable after the first rule read. Before commit `c8ac1e8`, all three cases reached the numeric dialer. The gate now reloads and validates current rules after DNS, then rechecks hostname and every resolved peer before dialing. The new regression failed before and passed after the fix; `go test -race ./networkpolicy ./networkgateway -count=1` and vet passed offline on both branches (security-branch port `55058dd`). Revocation after the final policy read remains a narrow race; the gateway is still uninstalled and ARTEX-004 remains open.
+
 ## ARTEX-009 partial authorization model
 
 Latest local commits: `fb67e34` (policy evaluator and migration 17) and `082f14a` (authenticated operator API). Both are staged implementation steps; execution enforcement remains open.
