@@ -192,6 +192,26 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	var savedNames []string
 	var savedMetadataIDs []string
 	committed := false
+	if taskScoped && s.taskSandboxes != nil {
+		// Reject an already full private store before a large multipart body can
+		// consume parser memory or spool space. Recheck under the same lock after
+		// parsing because another upload may commit while this body arrives.
+		unlock, err := acquirePrivateUploadFileLock(r.Context(), root)
+		if err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "private task attachment admission unavailable")
+			return
+		}
+		count, bytes, usageErr := privateTaskUploadUsage(root)
+		unlock()
+		if errors.Is(usageErr, errPrivateTaskUploadQuota) || usageErr == nil && (count >= privateTaskUploadMaxFiles || bytes >= privateTaskUploadMaxBytes) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "private task attachment storage quota exceeded")
+			return
+		}
+		if usageErr != nil {
+			writeErr(w, 500, "private task attachment storage is unsafe")
+			return
+		}
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxChatUpload+chatUploadMultipartOverhead)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		var sizeErr *http.MaxBytesError

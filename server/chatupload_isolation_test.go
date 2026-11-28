@@ -193,6 +193,76 @@ func TestIsolatedTaskUploadRefusesRetainedFileQuota(t *testing.T) {
 	}
 }
 
+func TestIsolatedTaskUploadFullQuotaRejectsBeforeReadingBody(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows private-directory ownership is fail-closed pending ACL verification")
+	}
+	dataDir := t.TempDir()
+	root, err := openPrivateTaskUploadRoot(dataDir, 7, 70, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < privateTaskUploadMaxFiles; i++ {
+		file, err := root.OpenFile(fmt.Sprintf("uploads/file-%03d", i), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{dir: dataDir, tasks: map[string]*Task{"7": {ID: "7", ExpID: 70}}}
+	s := &Server{m: m, engine: NewEngine(m), taskSandboxes: &taskSandboxController{}}
+	body := &countedUploadBody{}
+	r := httptest.NewRequest(http.MethodPost, "/api/chat/upload?scope=task&id=7", body)
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=fixture")
+	w := httptest.NewRecorder()
+	s.chatUpload(w, r)
+	if w.Code != http.StatusRequestEntityTooLarge || body.reads != 0 {
+		t.Fatalf("full quota response=%d body reads=%d body=%q", w.Code, body.reads, w.Body.String())
+	}
+}
+
+func TestIsolatedTaskUploadFullByteQuotaRejectsBeforeReadingBody(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows private-directory ownership is fail-closed pending ACL verification")
+	}
+	dataDir := t.TempDir()
+	root, err := openPrivateTaskUploadRoot(dataDir, 7, 70, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		file, err := root.OpenFile(fmt.Sprintf("uploads/sparse-%d", i), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Truncate(maxChatUpload); err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{dir: dataDir, tasks: map[string]*Task{"7": {ID: "7", ExpID: 70}}}
+	s := &Server{m: m, engine: NewEngine(m), taskSandboxes: &taskSandboxController{}}
+	body := &countedUploadBody{}
+	r := httptest.NewRequest(http.MethodPost, "/api/chat/upload?scope=task&id=7", body)
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=fixture")
+	w := httptest.NewRecorder()
+	s.chatUpload(w, r)
+	if w.Code != http.StatusRequestEntityTooLarge || body.reads != 0 {
+		t.Fatalf("full byte quota response=%d body reads=%d body=%q", w.Code, body.reads, w.Body.String())
+	}
+}
+
 func TestPrivateTaskUploadUsageCountsRetainedBytes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("native Windows private-directory ownership is fail-closed pending ACL verification")
