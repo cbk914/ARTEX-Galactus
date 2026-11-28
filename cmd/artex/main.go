@@ -115,7 +115,7 @@ func run() int {
 		execGID = flag.Int("exec-gid", server.DefaultExecGID, "gid that agent processes run as")
 		// Development escape of the isolation self-test, off by default.
 		devNoIsolation = flag.Bool(server.DevNoIsolationFlag, false, "DEVELOPMENT ONLY: on Linux as root, start even when the agent isolation self-test fails; agent processes and file tools may then read the server's keys, config and database credentials")
-		brokerSocket   = flag.String("sandbox-broker-socket", "", "root-controlled Unix socket for opt-in campaign task sandboxing")
+		brokerSocket   = flag.String("sandbox-broker-socket", "", "EXPERIMENTAL: root-controlled Unix socket for staged task sandboxing; unsupported host routes fail closed")
 	)
 	flag.Parse()
 
@@ -224,6 +224,7 @@ func run() int {
 			slog.Error("[sandbox] broker preflight failed", "err", err)
 			return 1
 		}
+		slog.Warn("[sandbox] staged task isolation enabled; chat, MCP, interactive shell and approved egress integration remain unavailable")
 	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

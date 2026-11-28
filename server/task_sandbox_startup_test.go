@@ -18,7 +18,7 @@ func TestNewServerInstallsTaskSandboxController(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	backend := &sandboxBackendRecorder{created: make(map[int64]int)}
-	s, err := newServer(ctx, m, t.TempDir(), dataDir, t.TempDir(), backend)
+	s, err := newServer(ctx, m, t.TempDir(), dataDir, t.TempDir(), backend, func(context.Context) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

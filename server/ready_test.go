@@ -146,6 +146,35 @@ func TestReadyRejectsDegradedIsolation(t *testing.T) {
 	}
 }
 
+func TestReadyRequiresLiveBrokerInTaskIsolationMode(t *testing.T) {
+	s, _ := newReadyServer(t, func(context.Context) error { return nil })
+	s.taskSandboxes = &taskSandboxController{}
+	h := s.Handler()
+	assertReadyResponse(t, readyRequest(h, http.MethodGet, "/api/ready"), http.StatusServiceUnavailable, false)
+	var brokerUp atomic.Bool
+	s.brokerPing = func(context.Context) error {
+		if !brokerUp.Load() {
+			return errors.New("synthetic broker outage")
+		}
+		return nil
+	}
+	assertReadyResponse(t, readyRequest(h, http.MethodGet, "/api/ready"), http.StatusServiceUnavailable, false)
+	brokerUp.Store(true)
+	s.readyBroker.mu.Lock()
+	s.readyBroker.checked = time.Now().Add(-2 * readyCacheTTL)
+	s.readyBroker.mu.Unlock()
+	assertReadyResponse(t, readyRequest(h, http.MethodGet, "/api/ready"), http.StatusOK, true)
+	brokerUp.Store(false)
+	s.readyBroker.mu.Lock()
+	s.readyBroker.checked = time.Now().Add(-2 * readyCacheTTL)
+	s.readyBroker.mu.Unlock()
+	response := readyRequest(h, http.MethodGet, "/api/ready")
+	assertReadyResponse(t, response, http.StatusServiceUnavailable, false)
+	if strings.Contains(response.Body.String(), "synthetic broker outage") {
+		t.Fatal("readiness exposed broker diagnostics")
+	}
+}
+
 func TestReadyPingTimeout(t *testing.T) {
 	var cache readyCache
 	started := make(chan struct{})

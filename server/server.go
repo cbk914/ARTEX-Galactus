@@ -54,6 +54,8 @@ type Server struct {
 	// taskSandboxes is installed only when the campaign broker can be used by
 	// every required tool path. Until then, the shared executor remains active.
 	taskSandboxes *taskSandboxController
+	brokerPing    func(context.Context) error
+	readyBroker   readyCache
 
 	skillDir    string // root directory for skill subdirectories
 	jwtKey      []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
@@ -205,7 +207,7 @@ type triggeredRun struct {
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string, opts ...Option) *Server {
-	s, err := newServer(ctx, m, skillDir, dataDir, keyDir, nil, opts...)
+	s, err := newServer(ctx, m, skillDir, dataDir, keyDir, nil, nil, opts...)
 	if err != nil {
 		log.Fatalf("[sandbox] server initialization: %v", err)
 	}
@@ -218,15 +220,15 @@ func NewWithTaskSandboxBroker(ctx context.Context, m *Manager, skillDir, dataDir
 	if broker == nil {
 		return nil, errors.New("task sandbox broker is required")
 	}
-	return newServer(ctx, m, skillDir, dataDir, keyDir, broker, opts...)
+	return newServer(ctx, m, skillDir, dataDir, keyDir, broker, broker.Ping, opts...)
 }
 
-func newServer(ctx context.Context, m *Manager, skillDir, dataDir, keyDir string, broker taskSandboxBackend, opts ...Option) (*Server, error) {
+func newServer(ctx context.Context, m *Manager, skillDir, dataDir, keyDir string, broker taskSandboxBackend, brokerPing func(context.Context) error, opts ...Option) (*Server, error) {
 	key, err := loadOrCreateJWTKey(keyDir, dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("JWT key: %w", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, revocationRequired: true, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, brokerPing: brokerPing, revocationRequired: true, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},

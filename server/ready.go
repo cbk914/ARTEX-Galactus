@@ -64,9 +64,9 @@ func (c *readyCache) check(ctx context.Context, ping func(context.Context) error
 }
 
 // ready reports PostgreSQL reachability and rejects an explicitly degraded
-// control-plane isolation self-test. It does not assert a campaign boundary:
-// the shared executor remains a separate, unresolved security limitation.
-// Its cached ping is bounded to one second and never runs application work.
+// control-plane isolation self-test. Opt-in task isolation also requires a
+// reachable broker; this does not assert a complete campaign boundary.
+// Cached pings are bounded to one second and never run application work.
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 	ready := s.isolation.Mode != IsolationDegraded
 	if ready {
@@ -76,6 +76,9 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 			}
 			return s.m.pg.PingContext(ctx)
 		})
+	}
+	if ready && s.taskSandboxes != nil {
+		ready = s.brokerPing != nil && s.readyBroker.check(r.Context(), s.brokerPing)
 	}
 	status := http.StatusServiceUnavailable
 	if ready {
