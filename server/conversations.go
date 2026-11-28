@@ -415,6 +415,10 @@ const campaignChatIsolationError = "conversation execution is unavailable while 
 // background (steps stream to conversation_activities, polled by the client). One
 // in-flight turn per conversation.
 func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Request) {
+	if s.taskSandboxes != nil {
+		writeErr(w, http.StatusServiceUnavailable, campaignChatIsolationError)
+		return
+	}
 	pg, c, ok := s.convByID(w, r)
 	if !ok {
 		return
@@ -430,10 +434,6 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	msg := strings.TrimSpace(req.Message)
 	if msg == "" && len(req.Attachments) == 0 {
 		writeErr(w, 400, "Message cannot be empty")
-		return
-	}
-	if s.taskSandboxes != nil {
-		writeErr(w, http.StatusServiceUnavailable, campaignChatIsolationError)
 		return
 	}
 	agentMessage, ok := s.prepareChatMentionMessage(w, msg)
