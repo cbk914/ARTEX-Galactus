@@ -31,13 +31,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	capacityCtx, cancelCapacity := context.WithTimeout(context.Background(), 10*time.Second)
-	err = engine.CheckAggregateMemory(capacityCtx, maxSandboxes)
-	cancelCapacity()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
 	identity, err := sandboxbroker.OpenBrokerIdentity(socketPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -52,6 +45,15 @@ func main() {
 	recoveryCtx, cancelRecovery := context.WithTimeout(context.Background(), 2*time.Minute)
 	err = engine.RecoverRecorded(recoveryCtx, journal, image)
 	cancelRecovery()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	// Recover earlier broker-owned resources even if current capacity settings
+	// are too large for this Docker host. Admission is checked before serving.
+	capacityCtx, cancelCapacity := context.WithTimeout(context.Background(), 10*time.Second)
+	err = engine.CheckAggregateMemory(capacityCtx, maxSandboxes)
+	cancelCapacity()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
