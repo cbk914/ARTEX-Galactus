@@ -152,7 +152,7 @@ try {
     $hostRuleID = [long]$parts[1]
     if ($campaignID -le 0 -or $hostRuleID -le 0) { throw 'invalid synthetic decision identifiers' }
 	$gatewayRole = "artex_gateway_$suffix"
-	$roleSQL = "REVOKE ALL ON DATABASE artex_gateway_fixture FROM PUBLIC; CREATE ROLE $gatewayRole LOGIN PASSWORD 'fixture'; GRANT CONNECT ON DATABASE artex_gateway_fixture TO $gatewayRole; GRANT USAGE ON SCHEMA public TO $gatewayRole; GRANT SELECT ON tasks,campaign_network_rules,campaign_network_rule_revocations TO $gatewayRole; GRANT INSERT ON campaign_network_denials TO $gatewayRole; GRANT USAGE ON SEQUENCE campaign_network_denials_id_seq TO $gatewayRole;"
+	$roleSQL = "REVOKE ALL ON DATABASE artex_gateway_fixture FROM PUBLIC; CREATE ROLE $gatewayRole LOGIN PASSWORD 'fixture'; GRANT CONNECT ON DATABASE artex_gateway_fixture TO $gatewayRole; GRANT USAGE ON SCHEMA public TO $gatewayRole; GRANT SELECT (id,deleted_at) ON tasks TO $gatewayRole; GRANT SELECT ON campaign_network_rules,campaign_network_rule_revocations TO $gatewayRole; GRANT INSERT ON campaign_network_denials TO $gatewayRole; GRANT USAGE ON SEQUENCE campaign_network_denials_id_seq TO $gatewayRole;"
 	docker exec $postgres psql -U postgres -d artex_gateway_fixture -v ON_ERROR_STOP=1 -c $roleSQL | Out-Null
 	Assert-Docker 'create restricted disposable gateway role'
 	$gatewayDSN = "postgres://${gatewayRole}:fixture@${postgres}:5432/artex_gateway_fixture?sslmode=disable"
@@ -227,6 +227,13 @@ try {
 	    docker exec $postgres psql -U postgres -d artex_gateway_fixture -v ON_ERROR_STOP=1 `
 	        -c "REVOKE UPDATE ON campaign_network_rules FROM $gatewayRole" | Out-Null
 	    Assert-Docker 'remove synthetic excessive policy write'
+	    docker exec $postgres psql -U postgres -d artex_gateway_fixture -v ON_ERROR_STOP=1 `
+	        -c "GRANT SELECT ON tasks TO $gatewayRole" | Out-Null
+	    Assert-Docker 'grant synthetic excessive task read'
+	    Assert-ServiceRoleDenied $gatewayDSN "$gateway-task-read-rejected"
+	    docker exec $postgres psql -U postgres -d artex_gateway_fixture -v ON_ERROR_STOP=1 `
+	        -c "REVOKE SELECT ON tasks FROM $gatewayRole" | Out-Null
+	    Assert-Docker 'remove synthetic excessive task read'
 	    Set-TestGatewayCredential $gatewayDSN
 	}
 

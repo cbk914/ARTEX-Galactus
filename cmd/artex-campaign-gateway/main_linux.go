@@ -127,10 +127,16 @@ func serve(ctx context.Context, campaignID int64, dsnFile, socket string) error 
 }
 
 func verifyRestrictedRole(ctx context.Context, conn *sql.DB) error {
-	var taskRead, ruleRead, revocationRead, denialInsert, sequenceUse bool
+	var taskIDRead, taskDeletionRead, taskBroadRead, ruleRead, revocationRead, denialInsert, sequenceUse bool
 	var credentialRead, policyWrite, denialRead, denialWrite, schemaWrite bool
 	err := conn.QueryRowContext(ctx, `SELECT
-has_table_privilege(current_user,'tasks','SELECT'),
+has_column_privilege(current_user,'tasks','id','SELECT'),
+has_column_privilege(current_user,'tasks','deleted_at','SELECT'),
+has_table_privilege(current_user,'tasks','SELECT') OR EXISTS (
+    SELECT 1 FROM pg_attribute a
+    WHERE a.attrelid='tasks'::regclass AND a.attnum>0 AND NOT a.attisdropped
+      AND a.attname NOT IN ('id','deleted_at')
+      AND has_column_privilege(current_user,'tasks',a.attname,'SELECT')),
 has_table_privilege(current_user,'campaign_network_rules','SELECT'),
 has_table_privilege(current_user,'campaign_network_rule_revocations','SELECT'),
 has_table_privilege(current_user,'campaign_network_denials','INSERT'),
@@ -151,9 +157,9 @@ has_table_privilege(current_user,'campaign_network_denials','UPDATE') OR
     has_table_privilege(current_user,'campaign_network_denials','DELETE'),
 has_schema_privilege(current_user,'public','CREATE') OR
     has_database_privilege(current_user,current_database(),'CREATE')`).Scan(
-		&taskRead, &ruleRead, &revocationRead, &denialInsert, &sequenceUse,
+		&taskIDRead, &taskDeletionRead, &taskBroadRead, &ruleRead, &revocationRead, &denialInsert, &sequenceUse,
 		&credentialRead, &policyWrite, &denialRead, &denialWrite, &schemaWrite)
-	if err != nil || !taskRead || !ruleRead || !revocationRead || !denialInsert || !sequenceUse ||
+	if err != nil || !taskIDRead || !taskDeletionRead || taskBroadRead || !ruleRead || !revocationRead || !denialInsert || !sequenceUse ||
 		credentialRead || policyWrite || denialRead || denialWrite || schemaWrite {
 		return errors.New("campaign gateway database role violates restricted policy")
 	}

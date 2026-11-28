@@ -89,10 +89,16 @@ WHERE campaign_id=$1 AND reason='hostname-not-authorized' AND target='target.tes
 	case "privileges":
 		store := openExisting(ctx, dsn)
 		defer store.Close()
-		var taskRead, ruleRead, revocationRead, denialInsert, sequenceUse bool
+		var taskIDRead, taskDeletionRead, taskBroadRead, ruleRead, revocationRead, denialInsert, sequenceUse bool
 		var credentialRead, ruleWrite, denialRead, denialWrite bool
 		if err := store.QueryRowContext(ctx, `SELECT
-has_table_privilege(current_user,'tasks','SELECT'),
+has_column_privilege(current_user,'tasks','id','SELECT'),
+has_column_privilege(current_user,'tasks','deleted_at','SELECT'),
+has_table_privilege(current_user,'tasks','SELECT') OR EXISTS (
+    SELECT 1 FROM pg_attribute a
+    WHERE a.attrelid='tasks'::regclass AND a.attnum>0 AND NOT a.attisdropped
+      AND a.attname NOT IN ('id','deleted_at')
+      AND has_column_privilege(current_user,'tasks',a.attname,'SELECT')),
 has_table_privilege(current_user,'campaign_network_rules','SELECT'),
 has_table_privilege(current_user,'campaign_network_rule_revocations','SELECT'),
 has_table_privilege(current_user,'campaign_network_denials','INSERT'),
@@ -101,11 +107,11 @@ has_table_privilege(current_user,'task_credentials','SELECT'),
 has_table_privilege(current_user,'campaign_network_rules','INSERT'),
 has_table_privilege(current_user,'campaign_network_denials','SELECT'),
 has_table_privilege(current_user,'campaign_network_denials','UPDATE')`).Scan(
-			&taskRead, &ruleRead, &revocationRead, &denialInsert, &sequenceUse,
+			&taskIDRead, &taskDeletionRead, &taskBroadRead, &ruleRead, &revocationRead, &denialInsert, &sequenceUse,
 			&credentialRead, &ruleWrite, &denialRead, &denialWrite); err != nil {
 			log.Fatal("synthetic gateway privilege check failed: ", err)
 		}
-		if !taskRead || !ruleRead || !revocationRead || !denialInsert || !sequenceUse ||
+		if !taskIDRead || !taskDeletionRead || taskBroadRead || !ruleRead || !revocationRead || !denialInsert || !sequenceUse ||
 			credentialRead || ruleWrite || denialRead || denialWrite {
 			log.Fatal("synthetic gateway role has missing or excessive privileges")
 		}
