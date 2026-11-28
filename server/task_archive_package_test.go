@@ -278,6 +278,52 @@ func TestTaskArchivePackageRejectsSymlink(t *testing.T) {
 	}
 }
 
+func TestTaskArchiveManifestHardlinkDoesNotMutateOutside(t *testing.T) {
+	base := t.TempDir()
+	payload := filepath.Join(base, "payload")
+	if err := os.Mkdir(payload, archiveDirMode); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "private.txt")
+	if err := os.WriteFile(outside, []byte("PRIVATE_SENTINEL"), archiveFileMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outside, filepath.Join(payload, "manifest.json")); err != nil {
+		t.Skipf("hardlinks unavailable: %v", err)
+	}
+	archivePath := filepath.Join(base, "archive.tar.zst")
+	snapshot := &pgdb.TaskArchiveSnapshot{FormatVersion: pgdb.TaskArchiveFormatVersion, TaskID: 42}
+	if _, _, _, err := writeTaskArchivePackage(archivePath, payload, snapshot); err != nil {
+		t.Fatalf("package archive: %v", err)
+	}
+	if body, err := os.ReadFile(outside); err != nil || string(body) != "PRIVATE_SENTINEL" {
+		t.Fatalf("archive manifest changed an outside hardlink target: %q, %v", body, err)
+	}
+}
+
+func TestTaskArchivePackageRejectsLinkedPayloadRoot(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	if err := os.Mkdir(outside, archiveDirMode); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(outside, "manifest.json")
+	if err := os.WriteFile(manifest, []byte("PRIVATE_SENTINEL"), archiveFileMode); err != nil {
+		t.Fatal(err)
+	}
+	payload := filepath.Join(base, "payload")
+	if err := os.Symlink(outside, payload); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	snapshot := &pgdb.TaskArchiveSnapshot{FormatVersion: pgdb.TaskArchiveFormatVersion, TaskID: 42}
+	if _, _, _, err := writeTaskArchivePackage(filepath.Join(base, "archive.tar.zst"), payload, snapshot); err == nil {
+		t.Fatal("archive accepted a symlinked payload root")
+	}
+	if body, err := os.ReadFile(manifest); err != nil || string(body) != "PRIVATE_SENTINEL" {
+		t.Fatalf("linked payload root changed an outside manifest: %q, %v", body, err)
+	}
+}
+
 func TestTaskArchiveStageJournalRollsBackInterruptedMoves(t *testing.T) {
 	dataDir := t.TempDir()
 	taskFile := filepath.Join(dataDir, "tasks", "42", "main", "evidence.txt")

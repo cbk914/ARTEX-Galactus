@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -637,6 +638,49 @@ func (r archiveContextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
+func openArchivePayloadRoot(payloadDir string) (*os.Root, error) {
+	selected, err := os.Lstat(payloadDir)
+	if err != nil {
+		return nil, err
+	}
+	if !selected.IsDir() || selected.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("archive payload is not a directory")
+	}
+	root, err := os.OpenRoot(payloadDir)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(selected, opened) {
+		root.Close()
+		return nil, errors.New("archive payload changed at open")
+	}
+	return root, nil
+}
+
+func writeArchiveManifestRoot(ctx context.Context, root *os.Root, snapshot *pgdb.TaskArchiveSnapshot, max int64) error {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	temporary := ".manifest-" + hex.EncodeToString(nonce[:])
+	file, err := root.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, archiveFileMode)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(temporary)
+	limited := &archiveLimitWriter{out: file, max: max}
+	encodeErr := json.NewEncoder(limited).Encode(snapshot)
+	var syncErr error
+	if encodeErr == nil {
+		syncErr = file.Sync()
+	}
+	if err := errors.Join(encodeErr, syncErr, file.Close(), ctx.Err()); err != nil {
+		return err
+	}
+	return root.Rename(temporary, "manifest.json")
+}
+
 func writeTaskArchivePackageContext(ctx context.Context, path, payloadDir string, snapshot *pgdb.TaskArchiveSnapshot) (originalSize, compressedSize int64, checksum string, err error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, "", err
@@ -651,21 +695,12 @@ func writeTaskArchivePackageContext(ctx context.Context, path, payloadDir string
 	if err = os.MkdirAll(filepath.Dir(path), archiveDirMode); err != nil {
 		return 0, 0, "", err
 	}
-	manifestFile, err := os.OpenFile(
-		filepath.Join(payloadDir, "manifest.json"),
-		os.O_CREATE|os.O_TRUNC|os.O_WRONLY,
-		archiveFileMode,
-	)
+	payloadRoot, err := openArchivePayloadRoot(payloadDir)
 	if err != nil {
 		return 0, 0, "", err
 	}
-	manifestLimit := &archiveLimitWriter{out: manifestFile, max: budget.manifest}
-	encodeErr := json.NewEncoder(manifestLimit).Encode(snapshot)
-	var syncErr error
-	if encodeErr == nil {
-		syncErr = manifestFile.Sync()
-	}
-	if err := errors.Join(encodeErr, syncErr, manifestFile.Close()); err != nil {
+	defer payloadRoot.Close()
+	if err := writeArchiveManifestRoot(ctx, payloadRoot, snapshot, budget.manifest); err != nil {
 		return 0, 0, "", err
 	}
 	temporary := path + ".partial"
@@ -696,13 +731,6 @@ func writeTaskArchivePackageContext(ctx context.Context, path, payloadDir string
 		return 0, 0, "", err
 	}
 	tarWriter := tar.NewWriter(encoder)
-	payloadRoot, err := os.OpenRoot(payloadDir)
-	if err != nil {
-		_ = tarWriter.Close()
-		_ = encoder.Close()
-		return 0, 0, "", err
-	}
-	defer payloadRoot.Close()
 	var entries int
 	walkErr := fs.WalkDir(payloadRoot.FS(), ".", func(relative string, entry fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {

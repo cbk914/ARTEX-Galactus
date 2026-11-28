@@ -147,3 +147,14 @@ valid SHA-256 digest. The extracted tree remains private until this final
 comparison succeeds. This closes that specific input race in synthetic tests;
 it does not establish a consistent source/database generation at packaging
 time or atomic installation across the filesystem and PostgreSQL.
+
+The package manifest previously used `O_TRUNC` on an absolute path before the
+payload directory was opened as an `os.Root`. A synthetic `manifest.json`
+hardlink to an outside sentinel was overwritten by the snapshot JSON. The
+package writer now checks and opens the selected payload directory first,
+writes JSON to an exclusive random entry through that root, syncs it, then
+renames it over `manifest.json` through the same root. This prevents that
+outside-inode mutation and keeps a failed encode from truncating a previous
+manifest. It does not establish that a writable ancestor of the payload is
+trusted, that the staged files match the database generation, or that a
+concurrent authorized writer cannot alter source bytes before packaging.
