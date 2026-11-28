@@ -29,7 +29,7 @@ func TestTaskDeleteRemovesBoundSandboxAfterCommit(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
-			s := &Server{m: m, engine: NewEngine(m)}
+			s := &Server{m: m, engine: NewEngine(m), jwtKey: []byte(strings.Repeat("k", 32))}
 			backend := &sandboxBackendRecorder{created: make(map[int64]int), removeFail: failRemove}
 			controller, err := s.newTaskSandboxController(backend)
 			if err != nil {
@@ -87,6 +87,7 @@ func TestTerminalTaskRevivalRetiresPreviousSandbox(t *testing.T) {
 	}
 	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
 	s := newAdmissionTestServer(m, nil)
+	s.jwtKey = []byte(strings.Repeat("k", 32))
 	backend := &sandboxBackendRecorder{created: make(map[int64]int)}
 	controller, err := s.newTaskSandboxController(backend)
 	if err != nil {

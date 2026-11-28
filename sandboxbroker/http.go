@@ -34,25 +34,35 @@ func newHTTPHandler(broker *Broker) (http.Handler, error) {
 	})
 	mux.HandleFunc("POST /v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
-			CampaignID int64 `json:"campaign_id"`
+			CampaignID int64  `json:"campaign_id"`
+			Binding    string `json:"binding,omitempty"`
 		}
 		if !decodeBrokerRequest(w, r, &input) {
 			return
 		}
-		if input.CampaignID <= 0 {
+		if input.CampaignID <= 0 || (input.Binding != "" && !ownershipToken.MatchString(input.Binding)) {
 			writeBrokerError(w, http.StatusBadRequest, "invalid campaign")
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
-		handle, err := broker.Create(ctx, input.CampaignID)
+		var handle string
+		created := false
+		var err error
+		if input.Binding == "" {
+			handle, err = broker.Create(ctx, input.CampaignID)
+			created = err == nil
+		} else {
+			handle, created, err = broker.CreateBound(ctx, input.CampaignID, input.Binding)
+		}
 		if err != nil {
 			writeBrokerError(w, http.StatusServiceUnavailable, "sandbox unavailable")
 			return
 		}
 		writeBrokerJSON(w, http.StatusCreated, struct {
-			Handle string `json:"handle"`
-		}{handle})
+			Handle  string `json:"handle"`
+			Created bool   `json:"created"`
+		}{handle, created})
 	})
 	mux.HandleFunc("POST /v1/sandboxes/{handle}/run", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {

@@ -5,6 +5,8 @@ package sandboxbroker
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -66,6 +68,7 @@ type Journal interface {
 
 type sandbox struct {
 	campaignID       int64
+	bindingHash      [32]byte
 	container        string
 	spec             Spec
 	opMu             sync.Mutex
@@ -151,16 +154,42 @@ func randomHex(n int) (string, error) {
 
 // Create reserves one sandbox per campaign. A failed operation removes its container.
 func (b *Broker) Create(ctx context.Context, campaignID int64) (_ string, err error) {
+	return b.create(ctx, campaignID, "", nil)
+}
+
+// CreateBound returns an existing handle only when the trusted control plane
+// proves the same task/exploration binding after its own process restart.
+func (b *Broker) CreateBound(ctx context.Context, campaignID int64, binding string) (string, bool, error) {
+	if !ownershipToken.MatchString(binding) {
+		return "", false, errors.New("invalid sandbox binding")
+	}
+	created := false
+	handle, err := b.create(ctx, campaignID, binding, &created)
+	return handle, created, err
+}
+
+func (b *Broker) create(ctx context.Context, campaignID int64, binding string, created *bool) (_ string, err error) {
 	if campaignID <= 0 {
 		return "", errors.New("invalid campaign ID")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.creationUnsafe {
 		return "", errors.New("sandbox creation requires broker recovery")
 	}
-	if _, exists := b.byCampaign[campaignID]; exists {
-		return "", errors.New("campaign already has a sandbox")
+	if handle, exists := b.byCampaign[campaignID]; exists {
+		owned := b.byHandle[handle]
+		if binding == "" || owned == nil {
+			return "", errors.New("campaign already has a sandbox")
+		}
+		want := sha256.Sum256([]byte(binding))
+		if subtle.ConstantTimeCompare(want[:], owned.bindingHash[:]) != 1 {
+			return "", errors.New("campaign already has a sandbox")
+		}
+		return handle, nil
 	}
 	if len(b.byHandle) >= b.limit {
 		return "", errors.New("sandbox capacity reached")
@@ -232,9 +261,16 @@ func (b *Broker) Create(ctx context.Context, campaignID int64) (_ string, err er
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	b.byHandle[handle] = &sandbox{campaignID: campaignID, container: container, spec: spec, uploaded: make(map[string]uploadRecord)}
+	var bindingHash [32]byte
+	if binding != "" {
+		bindingHash = sha256.Sum256([]byte(binding))
+	}
+	b.byHandle[handle] = &sandbox{campaignID: campaignID, bindingHash: bindingHash, container: container, spec: spec, uploaded: make(map[string]uploadRecord)}
 	b.byCampaign[campaignID] = handle
 	committed = true
+	if created != nil {
+		*created = true
+	}
 	return handle, nil
 }
 

@@ -334,6 +334,37 @@ func TestBrokerBoundsCampaignUploadFileCount(t *testing.T) {
 		t.Fatalf("file-count quota: err=%v delivered=%d", err, engine.uploadsDelivered)
 	}
 }
+
+func TestBrokerBoundCreateReusesOnlyMatchingCampaign(t *testing.T) {
+	engine := &fakeEngine{}
+	broker, err := New(engine, testImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := strings.Repeat("a", 64)
+	handle, created, err := broker.CreateBound(context.Background(), 42, binding)
+	if err != nil || !created {
+		t.Fatalf("initial bound create: created=%v err=%v", created, err)
+	}
+	if got, fresh, err := broker.CreateBound(context.Background(), 42, binding); err != nil || fresh || got != handle || engine.created != 1 {
+		t.Fatalf("matching recovery: handle=%q fresh=%v err=%v created=%d", got, fresh, err, engine.created)
+	}
+	if _, _, err := broker.CreateBound(context.Background(), 42, strings.Repeat("b", 64)); err == nil || engine.created != 1 {
+		t.Fatalf("foreign binding recovered sandbox: %v created=%d", err, engine.created)
+	}
+	if _, err := broker.Create(context.Background(), 42); err == nil || engine.created != 1 {
+		t.Fatalf("legacy unbound request recovered sandbox: %v created=%d", err, engine.created)
+	}
+	if _, _, err := broker.CreateBound(context.Background(), 42, "bad"); err == nil {
+		t.Fatal("accepted malformed binding")
+	}
+	if err := broker.Remove(context.Background(), handle); err != nil {
+		t.Fatal(err)
+	}
+	if next, fresh, err := broker.CreateBound(context.Background(), 42, strings.Repeat("b", 64)); err != nil || !fresh || next == handle || engine.created != 2 {
+		t.Fatalf("new binding after retirement: handle=%q fresh=%v err=%v created=%d", next, fresh, err, engine.created)
+	}
+}
 func (f *fakeEngine) Remove(context.Context, string) error {
 	f.removed++
 	if f.failure == "remove" || f.failRemove {

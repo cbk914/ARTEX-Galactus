@@ -53,6 +53,35 @@ type sandboxBackendRecorder struct {
 
 type sandboxFileBackend struct{ *sandboxBackendRecorder }
 
+type boundBackendRecorder struct {
+	*sandboxBackendRecorder
+	boundMu  sync.Mutex
+	bindings map[int64]string
+	handles  map[int64]string
+	onRebind func()
+}
+
+func (b *boundBackendRecorder) CreateBound(ctx context.Context, id int64, binding string) (string, bool, error) {
+	b.boundMu.Lock()
+	defer b.boundMu.Unlock()
+	if handle := b.handles[id]; handle != "" {
+		if b.bindings[id] != binding {
+			return "", false, errors.New("campaign binding changed")
+		}
+		if b.onRebind != nil {
+			b.onRebind()
+		}
+		return handle, false, nil
+	}
+	handle, err := b.sandboxBackendRecorder.Create(ctx, id)
+	if err != nil {
+		return "", false, err
+	}
+	b.bindings[id] = binding
+	b.handles[id] = handle
+	return handle, true, nil
+}
+
 func (b *sandboxFileBackend) RunInput(_ context.Context, handle, command string, input []byte) (string, error) {
 	if command != "mkdir -p /campaign/main && cd /campaign/main && /bin/sh -c '/app/artex __artex-sandbox-filetool'" || handle != "handle-7" {
 		return "", errors.New("unexpected sandbox file command")
@@ -73,6 +102,11 @@ func (b *sandboxBackendRecorder) Create(_ context.Context, id int64) (string, er
 		hook()
 	}
 	return fmt.Sprintf("handle-%d", id), nil
+}
+
+func (b *sandboxBackendRecorder) CreateBound(ctx context.Context, id int64, _ string) (string, bool, error) {
+	handle, err := b.Create(ctx, id)
+	return handle, err == nil, err
 }
 
 func (b *sandboxBackendRecorder) Run(_ context.Context, handle, command string) (string, error) {
@@ -154,11 +188,80 @@ func newSandboxTestController(t *testing.T) (*taskSandboxController, *sandboxTas
 			return nil, false
 		}
 		return func() {}, true
-	})
+	}, []byte(strings.Repeat("k", 32)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return c, store, backend, &admit
+}
+
+func TestTaskSandboxRebindsAfterControllerRestartOnlyForSameAuthority(t *testing.T) {
+	store := &sandboxTaskStore{rows: map[int64]*db.Task{7: {ID: 7, ExplorationID: 70}}}
+	backend := &boundBackendRecorder{
+		sandboxBackendRecorder: &sandboxBackendRecorder{created: make(map[int64]int)},
+		bindings:               make(map[int64]string),
+		handles:                make(map[int64]string),
+	}
+	admit := func(string) (func(), bool) { return func() {}, true }
+	key := []byte(strings.Repeat("k", 32))
+	info := agent.RunInfo{TaskID: 7, ExplorationID: 70}
+	first, err := newTaskSandboxController(store, backend, admit, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Run(context.Background(), info, "first"); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := newTaskSandboxController(store, backend, admit, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.Run(context.Background(), info, "after restart"); err != nil {
+		t.Fatalf("same task/exploration failed to rebind: %v", err)
+	}
+	backend.sandboxBackendRecorder.mu.Lock()
+	created := backend.created[7]
+	backend.sandboxBackendRecorder.mu.Unlock()
+	if created != 1 {
+		t.Fatalf("restart created %d sandboxes for one campaign", created)
+	}
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	backend.boundMu.Lock()
+	backend.onRebind = cancel
+	backend.boundMu.Unlock()
+	canceled, err := newTaskSandboxController(store, backend, admit, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := canceled.Run(cancelCtx, info, "canceled rebind"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled rebind: %v", err)
+	}
+	backend.boundMu.Lock()
+	backend.onRebind = nil
+	backend.boundMu.Unlock()
+	backend.sandboxBackendRecorder.mu.Lock()
+	removed := len(backend.removed)
+	backend.sandboxBackendRecorder.mu.Unlock()
+	if removed != 0 {
+		t.Fatalf("canceled rebind retired an existing sandbox: removals=%d", removed)
+	}
+	wrongKey, err := newTaskSandboxController(store, backend, admit, []byte(strings.Repeat("z", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wrongKey.Run(context.Background(), info, "wrong key"); err == nil {
+		t.Fatal("different durable key recovered the sandbox")
+	}
+	store.mu.Lock()
+	store.rows[7].ExplorationID = 71
+	store.mu.Unlock()
+	differentExploration, err := newTaskSandboxController(store, backend, admit, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := differentExploration.Run(context.Background(), agent.RunInfo{TaskID: 7, ExplorationID: 71}, "wrong exploration"); err == nil {
+		t.Fatal("different exploration recovered the sandbox")
+	}
 }
 
 func TestTaskSandboxInteractiveLeaseForPausedTask(t *testing.T) {

@@ -61,22 +61,39 @@ func (c *Client) Ping(ctx context.Context) error {
 }
 
 func (c *Client) Create(ctx context.Context, campaignID int64) (string, error) {
+	handle, _, err := c.create(ctx, campaignID, "")
+	return handle, err
+}
+
+func (c *Client) CreateBound(ctx context.Context, campaignID int64, binding string) (string, bool, error) {
+	if !ownershipToken.MatchString(binding) {
+		return "", false, errors.New("invalid sandbox binding")
+	}
+	return c.create(ctx, campaignID, binding)
+}
+
+func (c *Client) create(ctx context.Context, campaignID int64, binding string) (string, bool, error) {
 	if campaignID <= 0 {
-		return "", errors.New("invalid campaign ID")
+		return "", false, errors.New("invalid campaign ID")
 	}
 	data, err := c.request(ctx, http.MethodPost, "/v1/sandboxes", struct {
-		CampaignID int64 `json:"campaign_id"`
-	}{campaignID}, http.StatusCreated)
+		CampaignID int64  `json:"campaign_id"`
+		Binding    string `json:"binding,omitempty"`
+	}{campaignID, binding}, http.StatusCreated)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	var result struct {
-		Handle string `json:"handle"`
+		Handle  string `json:"handle"`
+		Created *bool  `json:"created"`
 	}
 	if err := json.Unmarshal(data, &result); err != nil || !ownershipToken.MatchString(result.Handle) {
-		return "", errors.New("broker returned invalid handle")
+		return "", false, errors.New("broker returned invalid handle")
 	}
-	return result.Handle, nil
+	if binding != "" && result.Created == nil {
+		return "", false, errors.New("broker returned ambiguous sandbox creation")
+	}
+	return result.Handle, result.Created != nil && *result.Created, nil
 }
 
 func (c *Client) Run(ctx context.Context, handle, command string) (string, error) {

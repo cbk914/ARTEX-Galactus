@@ -124,6 +124,75 @@ func TestBrokerHTTPUsesOpaqueHandleWithoutCampaignSelectorOnRun(t *testing.T) {
 	}
 }
 
+func TestBrokerHTTPBoundCreateReusesOnlyMatchingBinding(t *testing.T) {
+	engine := &fakeEngine{}
+	broker, err := New(engine, testImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := newHTTPHandler(broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := strings.Repeat("a", 64)
+	create := func(token string) *httptest.ResponseRecorder {
+		return brokerRequest(t, handler, http.MethodPost, "/v1/sandboxes", fmt.Sprintf(`{"campaign_id":42,"binding":%q}`, token))
+	}
+	first := create(binding)
+	second := create(binding)
+	var firstResult, secondResult struct {
+		Handle  string `json:"handle"`
+		Created bool   `json:"created"`
+	}
+	if json.Unmarshal(first.Body.Bytes(), &firstResult) != nil || json.Unmarshal(second.Body.Bytes(), &secondResult) != nil {
+		t.Fatal("bound create returned invalid JSON")
+	}
+	if first.Code != http.StatusCreated || second.Code != http.StatusCreated || firstResult.Handle == "" || firstResult.Handle != secondResult.Handle || !firstResult.Created || secondResult.Created || engine.created != 1 {
+		t.Fatalf("bound create: first=%d second=%d created=%d", first.Code, second.Code, engine.created)
+	}
+	if got := create(strings.Repeat("b", 64)); got.Code != http.StatusServiceUnavailable || engine.created != 1 {
+		t.Fatalf("foreign binding: status=%d created=%d", got.Code, engine.created)
+	}
+	if got := create("bad"); got.Code != http.StatusBadRequest {
+		t.Fatalf("malformed binding status=%d", got.Code)
+	}
+}
+
+type brokerHandlerTransport struct{ handler http.Handler }
+
+func (t brokerHandlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	response := httptest.NewRecorder()
+	t.handler.ServeHTTP(response, req)
+	result := response.Result()
+	result.Request = req
+	return result, nil
+}
+
+func TestBrokerClientBoundCreateRoundTrip(t *testing.T) {
+	engine := &fakeEngine{}
+	broker, err := New(engine, testImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := newHTTPHandler(broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &Client{http: &http.Client{Transport: brokerHandlerTransport{handler: handler}}}
+	binding := strings.Repeat("a", 64)
+	first, created, err := client.CreateBound(context.Background(), 42, binding)
+	if err != nil || !created {
+		t.Fatalf("client initial bound create: created=%v err=%v", created, err)
+	}
+	second, fresh, err := client.CreateBound(context.Background(), 42, binding)
+	if err != nil || fresh || second != first || engine.created != 1 {
+		t.Fatalf("client rebound handle=%q fresh=%v err=%v created=%d", second, fresh, err, engine.created)
+	}
+	if _, _, err := client.CreateBound(context.Background(), 42, strings.Repeat("b", 64)); err == nil || strings.Contains(err.Error(), first) || strings.Contains(err.Error(), binding) {
+		t.Fatalf("foreign binding response=%v", err)
+	}
+}
+
 func TestBrokerHTTPRejectsMalformedAndOversizedRequests(t *testing.T) {
 	broker, _ := New(&fakeEngine{}, testImage)
 	handler, _ := newHTTPHandler(broker)

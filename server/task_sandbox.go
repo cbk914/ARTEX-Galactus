@@ -2,7 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,7 +24,7 @@ import (
 // taskSandboxBackend is the trusted control-plane client, never an agent tool.
 // Its opaque handles must not be returned to a model or accepted from a request.
 type taskSandboxBackend interface {
-	Create(context.Context, int64) (string, error)
+	CreateBound(context.Context, int64, string) (string, bool, error)
 	Run(context.Context, string, string) (string, error)
 	RunInput(context.Context, string, string, []byte) (string, error)
 	PutArtifact(context.Context, string, string, []byte) (string, error)
@@ -57,17 +60,29 @@ type taskInteractiveLease struct {
 type taskSandboxController struct {
 	store       taskSandboxStore
 	broker      taskSandboxBackend
+	bindingKey  []byte
 	admit       func(string) (func(), bool)
 	mu          sync.Mutex
 	entries     map[int64]*taskSandboxEntry
 	interactive map[int64]taskInteractiveLease
 }
 
-func newTaskSandboxController(store taskSandboxStore, broker taskSandboxBackend, admit func(string) (func(), bool)) (*taskSandboxController, error) {
-	if store == nil || broker == nil || admit == nil {
-		return nil, errors.New("task sandbox requires a task store, broker and deletion barrier")
+func newTaskSandboxController(store taskSandboxStore, broker taskSandboxBackend, admit func(string) (func(), bool), secret []byte) (*taskSandboxController, error) {
+	if store == nil || broker == nil || admit == nil || len(secret) < 32 {
+		return nil, errors.New("task sandbox requires a task store, broker, deletion barrier and durable secret")
 	}
-	return &taskSandboxController{store: store, broker: broker, admit: admit, entries: make(map[int64]*taskSandboxEntry), interactive: make(map[int64]taskInteractiveLease)}, nil
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte("ARTEX task sandbox binding key v1"))
+	return &taskSandboxController{store: store, broker: broker, admit: admit, bindingKey: mac.Sum(nil), entries: make(map[int64]*taskSandboxEntry), interactive: make(map[int64]taskInteractiveLease)}, nil
+}
+
+func (c *taskSandboxController) bindingToken(info agent.RunInfo) string {
+	var ids [16]byte
+	binary.BigEndian.PutUint64(ids[:8], uint64(info.TaskID))
+	binary.BigEndian.PutUint64(ids[8:], uint64(info.ExplorationID))
+	mac := hmac.New(sha256.New, c.bindingKey)
+	_, _ = mac.Write(ids[:])
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // newTaskSandboxController connects the controller to the real task deletion
@@ -81,7 +96,7 @@ func (s *Server) newTaskSandboxController(broker taskSandboxBackend) (*taskSandb
 			return nil, false
 		}
 		return func() { s.engine.decInflight(id) }, true
-	})
+	}, s.jwtKey)
 }
 
 // BeginInteractive pins a human main-agent turn to one task and exploration.
@@ -268,7 +283,7 @@ func (c *taskSandboxController) operate(ctx context.Context, info agent.RunInfo,
 	created := false
 	if entry.handle == "" {
 		entry.expID = info.ExplorationID
-		handle, err := c.broker.Create(ctx, info.TaskID)
+		handle, fresh, err := c.broker.CreateBound(ctx, info.TaskID, c.bindingToken(info))
 		if err != nil {
 			return "", err
 		}
@@ -276,7 +291,7 @@ func (c *taskSandboxController) operate(ctx context.Context, info agent.RunInfo,
 			return "", errors.New("broker returned empty sandbox handle")
 		}
 		entry.handle = handle
-		created = true
+		created = fresh
 	}
 	if _, err := c.authorizedTask(info); err != nil {
 		if created {
