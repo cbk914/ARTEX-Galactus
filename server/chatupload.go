@@ -219,6 +219,12 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	if taskScoped && s.taskSandboxes != nil {
 		s.privateUploadMu.Lock()
 		defer s.privateUploadMu.Unlock()
+		unlock, err := acquirePrivateUploadFileLock(r.Context(), root)
+		if err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "private task attachment admission unavailable")
+			return
+		}
+		defer unlock()
 		count, bytes, err := privateTaskUploadUsage(root)
 		if errors.Is(err, errPrivateTaskUploadQuota) || err == nil && (len(files) > privateTaskUploadMaxFiles-count || totalSize > privateTaskUploadMaxBytes-bytes) {
 			writeErr(w, http.StatusRequestEntityTooLarge, "private task attachment storage quota exceeded")

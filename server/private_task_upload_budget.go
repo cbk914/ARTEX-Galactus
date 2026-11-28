@@ -8,8 +8,8 @@ import (
 )
 
 // These staging ceilings match the broker's campaign upload volume. The
-// server-instance lock in chatUpload serializes admission against other requests
-// handled by that instance; overlapping ARTEX processes are unsupported.
+// server-instance mutex and a private file lock serialize admission against
+// other requests and processes using the same Linux-native upload volume.
 const privateTaskUploadMaxBytes int64 = 2 << 30
 const privateTaskUploadMaxFiles = 256
 
