@@ -30,7 +30,7 @@ func privateTaskUploadUsage(root *os.Root) (int, int64, error) {
 		}
 		for _, entry := range entries {
 			selected, err := root.Lstat(filepath.Join(child, entry.Name()))
-			if err != nil || !selected.Mode().IsRegular() || selected.Size() < 0 {
+			if err != nil || !selected.Mode().IsRegular() || !privateUploadSingleLink(selected) || selected.Size() < 0 {
 				return 0, 0, fmt.Errorf("private upload storage contains an unsafe entry")
 			}
 			if child == "metadata" {

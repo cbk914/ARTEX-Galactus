@@ -80,7 +80,7 @@ func validateChatAttachmentsRootMode(ctx context.Context, baseRoot *os.Root, att
 		if err != nil {
 			return nil, err
 		}
-		if !selected.Mode().IsRegular() || selected.Size() < 0 || selected.Size() > maxChatUpload-total || attachment.Size != selected.Size() {
+		if !selected.Mode().IsRegular() || requireDigest && !privateUploadSingleLink(selected) || selected.Size() < 0 || selected.Size() > maxChatUpload-total || attachment.Size != selected.Size() {
 			return nil, errors.New("attachment is unsafe or exceeds its limit")
 		}
 		file, err := uploadRoot.Open(name)
@@ -88,7 +88,7 @@ func validateChatAttachmentsRootMode(ctx context.Context, baseRoot *os.Root, att
 			return nil, err
 		}
 		opened, statErr := file.Stat()
-		if statErr != nil || !opened.Mode().IsRegular() || !os.SameFile(selected, opened) || opened.Size() != selected.Size() {
+		if statErr != nil || !opened.Mode().IsRegular() || requireDigest && !privateUploadSingleLink(opened) || !os.SameFile(selected, opened) || opened.Size() != selected.Size() {
 			file.Close()
 			return nil, errors.New("attachment changed at open")
 		}
@@ -99,7 +99,7 @@ func validateChatAttachmentsRootMode(ctx context.Context, baseRoot *os.Root, att
 		if err := errors.Join(readErr, finalErr, closeErr, ctx.Err()); err != nil {
 			return nil, err
 		}
-		if n != selected.Size() || !os.SameFile(selected, final) || final.Size() != selected.Size() || !final.ModTime().Equal(selected.ModTime()) {
+		if n != selected.Size() || requireDigest && !privateUploadSingleLink(final) || !os.SameFile(selected, final) || final.Size() != selected.Size() || !final.ModTime().Equal(selected.ModTime()) {
 			return nil, errors.New("attachment changed during validation")
 		}
 		digest := hex.EncodeToString(hasher.Sum(nil))
@@ -150,7 +150,7 @@ func (c *taskSandboxController) transferTaskChatAttachmentsRoot(ctx context.Cont
 			return err
 		}
 		selected, err := uploadRoot.Lstat(attachment.Name)
-		if err != nil || !selected.Mode().IsRegular() || selected.Size() != attachment.Size {
+		if err != nil || !selected.Mode().IsRegular() || !privateUploadSingleLink(selected) || selected.Size() != attachment.Size {
 			return errors.New("attachment changed before transfer")
 		}
 		file, err := uploadRoot.Open(attachment.Name)
@@ -158,7 +158,7 @@ func (c *taskSandboxController) transferTaskChatAttachmentsRoot(ctx context.Cont
 			return err
 		}
 		opened, statErr := file.Stat()
-		if statErr != nil || !opened.Mode().IsRegular() || !os.SameFile(selected, opened) || opened.Size() != attachment.Size {
+		if statErr != nil || !opened.Mode().IsRegular() || !privateUploadSingleLink(opened) || !os.SameFile(selected, opened) || opened.Size() != attachment.Size {
 			file.Close()
 			return errors.New("attachment changed at transfer open")
 		}
@@ -168,7 +168,7 @@ func (c *taskSandboxController) transferTaskChatAttachmentsRoot(ctx context.Cont
 		if err := errors.Join(transferErr, finalErr, closeErr); err != nil {
 			return err
 		}
-		if !os.SameFile(selected, final) || final.Size() != selected.Size() || !final.ModTime().Equal(selected.ModTime()) {
+		if !privateUploadSingleLink(final) || !os.SameFile(selected, final) || final.Size() != selected.Size() || !final.ModTime().Equal(selected.ModTime()) {
 			return errors.New("attachment changed during transfer")
 		}
 	}

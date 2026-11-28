@@ -2,6 +2,8 @@ package server
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
@@ -108,6 +110,64 @@ func TestNativeWindowsPrivateTaskUploadFailsClosed(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, privateTaskUploadsDir)); !os.IsNotExist(err) {
 		t.Fatalf("failed admission created a private upload directory: %v", err)
+	}
+}
+
+func TestPrivateTaskUploadRejectsHardlinkedContentAndMetadata(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows private-directory ownership is fail-closed pending ACL verification")
+	}
+	dataDir := t.TempDir()
+	root, err := openPrivateTaskUploadRoot(dataDir, 7, 70, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	content := []byte("synthetic private upload")
+	file, err := root.OpenFile("uploads/report.txt", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(content); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(content)
+	att := chatAttachment{Name: "report.txt", Path: "uploads/report.txt", Size: int64(len(content)), SHA256: hex.EncodeToString(digest[:])}
+	att.ID, err = writePrivateTaskUploadMetadata(root, 7, 70, att)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := privateTaskUploadUsage(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validatePrivateTaskChatAttachmentsRoot(t.Context(), root, 7, 70, []chatAttachment{att}); err != nil {
+		t.Fatalf("normal private upload was refused: %v", err)
+	}
+	base := filepath.Join(dataDir, privateTaskUploadsDir, "tasks", "7", "70")
+	for _, rel := range []string{filepath.Join("uploads", att.Name), filepath.Join("metadata", att.ID+".json")} {
+		t.Run(rel, func(t *testing.T) {
+			outside := filepath.Join(t.TempDir(), "alias")
+			if err := os.Link(filepath.Join(base, rel), outside); err != nil {
+				t.Skipf("hardlinks unavailable: %v", err)
+			}
+			defer os.Remove(outside)
+			if _, _, err := privateTaskUploadUsage(root); err == nil {
+				t.Fatal("linked private entry counted as safe retained storage")
+			}
+			if _, err := validatePrivateTaskChatAttachmentsRoot(t.Context(), root, 7, 70, []chatAttachment{att}); err == nil {
+				t.Fatal("linked private entry accepted for task chat")
+			}
+			if rel == filepath.Join("uploads", att.Name) {
+				controller, _, _, _ := newSandboxTestController(t)
+				if err := controller.transferTaskChatAttachmentsRoot(t.Context(), agent.RunInfo{TaskID: 7, ExplorationID: 70, Interactive: true}, root, []chatAttachment{att}); err == nil {
+					t.Fatal("linked private upload reached the campaign broker")
+				}
+			}
+		})
 	}
 }
 

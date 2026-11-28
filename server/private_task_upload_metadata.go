@@ -81,7 +81,7 @@ func readPrivateTaskUploadMetadata(root *os.Root, id string) (privateTaskUploadM
 	}
 	path := filepath.Join("metadata", id+".json")
 	selected, err := root.Lstat(path)
-	if err != nil || !selected.Mode().IsRegular() || selected.Size() < 0 || selected.Size() > privateUploadMetadataLimit {
+	if err != nil || !selected.Mode().IsRegular() || !privateUploadSingleLink(selected) || selected.Size() < 0 || selected.Size() > privateUploadMetadataLimit {
 		return meta, errors.New("private upload metadata is not a bounded regular file")
 	}
 	file, err := openWorkspaceCandidate(root, path)
@@ -89,7 +89,7 @@ func readPrivateTaskUploadMetadata(root *os.Root, id string) (privateTaskUploadM
 		return meta, err
 	}
 	actual, statErr := file.Stat()
-	if statErr != nil || !actual.Mode().IsRegular() || !os.SameFile(selected, actual) || actual.Size() != selected.Size() {
+	if statErr != nil || !actual.Mode().IsRegular() || !privateUploadSingleLink(actual) || !os.SameFile(selected, actual) || actual.Size() != selected.Size() {
 		file.Close()
 		return meta, errors.New("private upload metadata changed at open")
 	}
@@ -99,7 +99,7 @@ func readPrivateTaskUploadMetadata(root *os.Root, id string) (privateTaskUploadM
 	if err := errors.Join(readErr, finalErr, closeErr); err != nil {
 		return meta, err
 	}
-	if !os.SameFile(selected, final) || final.Size() != selected.Size() || !final.ModTime().Equal(selected.ModTime()) || int64(len(data)) != selected.Size() || json.Unmarshal(data, &meta) != nil || meta.ID != id {
+	if !privateUploadSingleLink(final) || !os.SameFile(selected, final) || final.Size() != selected.Size() || !final.ModTime().Equal(selected.ModTime()) || int64(len(data)) != selected.Size() || json.Unmarshal(data, &meta) != nil || meta.ID != id {
 		return meta, errors.New("invalid private upload metadata")
 	}
 	return meta, nil
