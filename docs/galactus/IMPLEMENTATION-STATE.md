@@ -5,7 +5,7 @@ Updated: 2026-11-28. Branch: `codex/galactus-integration` at security baseline `
 | Work item | Priority | State | Dependencies | Evidence / test result | Next action |
 |---|---|---|---|---|---|
 | G-001 baseline/provenance | P0 | In progress | None | Fork renamed; exact reference pins and licenses recorded; merge-tree found three conflicts | Complete inventory and make local commit |
-| Fork main reconciliation | P0 | Pending | G-001 | Main and security branch each 122 commits ahead of merge base; no merge applied | Resolve three conflicts and run tests |
+| Fork main reconciliation | P0 | Pending | G-001 | Main and security branch each 122 commits ahead of merge base; trial merge aborted after discovering incompatible migration 15 identities | Design an upgrade path for both migration-15 lineages, then resolve three content conflicts and run tests |
 | G-026 telemetry/privacy | P0 | Blocked from enablement | License and source audit | Slither MCP `METRICS.md` confirms opt-out Sentry events; no integration installed | Audit dependencies, remove telemetry in packaged source, prove network denial |
 | G-002 license/SBOM | P0 | In progress | Pins | Root license checks only | File/dependency audit and SBOM |
 | ARTEX-001 / ARTEX-005 | P0 | Open in security backlog | Existing remediation branch | `docs/security/REGRESSION-MATRIX.md` | Complete without weakening isolation |
@@ -15,4 +15,4 @@ Baseline test: offline disposable Go container `go test ./...` failed. The agent
 
 Operational state: `artex-artex-1` and `artex-postgres-1` were running; named data/keys/skills/pgdata volumes were not changed. Database schema migration 14 was read-only checked. Source migrations reach 17. No operational change, deployment, remote push or PR was made.
 
-Residual: runtime version, frontend baseline, full license/telemetry dependency audit, merge reconciliation and tests remain. Never infer completion from these notes.
+Residual: runtime version, frontend baseline, full license/telemetry dependency audit, migration-lineage reconciliation and tests remain. Never infer completion from these notes.
