@@ -21,7 +21,7 @@ import (
 )
 
 func main() {
-	action := flag.String("action", "serve", "serve, seed, revoke or audit")
+	action := flag.String("action", "serve", "serve, seed, revoke, audit or privileges")
 	socket := flag.String("socket", "/run/artex-gateway/gateway.sock", "private gateway socket")
 	campaign := flag.Int64("campaign", 0, "synthetic task ID")
 	peerText := flag.String("peer-ip", "", "synthetic target peer")
@@ -86,6 +86,30 @@ WHERE campaign_id=$1 AND reason='hostname-not-authorized' AND target='target.tes
 			log.Fatal("synthetic audit read failed: ", err)
 		}
 		fmt.Println(count)
+	case "privileges":
+		store := openExisting(ctx, dsn)
+		defer store.Close()
+		var taskRead, ruleRead, revocationRead, denialInsert, sequenceUse bool
+		var credentialRead, ruleWrite, denialRead, denialWrite bool
+		if err := store.QueryRowContext(ctx, `SELECT
+has_table_privilege(current_user,'tasks','SELECT'),
+has_table_privilege(current_user,'campaign_network_rules','SELECT'),
+has_table_privilege(current_user,'campaign_network_rule_revocations','SELECT'),
+has_table_privilege(current_user,'campaign_network_denials','INSERT'),
+has_sequence_privilege(current_user,'campaign_network_denials_id_seq','USAGE'),
+has_table_privilege(current_user,'task_credentials','SELECT'),
+has_table_privilege(current_user,'campaign_network_rules','INSERT'),
+has_table_privilege(current_user,'campaign_network_denials','SELECT'),
+has_table_privilege(current_user,'campaign_network_denials','UPDATE')`).Scan(
+			&taskRead, &ruleRead, &revocationRead, &denialInsert, &sequenceUse,
+			&credentialRead, &ruleWrite, &denialRead, &denialWrite); err != nil {
+			log.Fatal("synthetic gateway privilege check failed: ", err)
+		}
+		if !taskRead || !ruleRead || !revocationRead || !denialInsert || !sequenceUse ||
+			credentialRead || ruleWrite || denialRead || denialWrite {
+			log.Fatal("synthetic gateway role has missing or excessive privileges")
+		}
+		fmt.Println("ROLE_OK")
 	case "serve":
 		if *campaign <= 0 {
 			log.Fatal("synthetic campaign required")

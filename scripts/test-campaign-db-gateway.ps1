@@ -80,13 +80,23 @@ try {
     $campaignID = [long]$parts[0]
     $hostRuleID = [long]$parts[1]
     if ($campaignID -le 0 -or $hostRuleID -le 0) { throw 'invalid synthetic decision identifiers' }
+	$gatewayRole = "artex_gateway_$suffix"
+	$roleSQL = "REVOKE ALL ON DATABASE artex_gateway_fixture FROM PUBLIC; CREATE ROLE $gatewayRole LOGIN PASSWORD 'fixture'; GRANT CONNECT ON DATABASE artex_gateway_fixture TO $gatewayRole; GRANT USAGE ON SCHEMA public TO $gatewayRole; GRANT SELECT ON tasks,campaign_network_rules,campaign_network_rule_revocations TO $gatewayRole; GRANT INSERT ON campaign_network_denials TO $gatewayRole; GRANT USAGE ON SEQUENCE campaign_network_denials_id_seq TO $gatewayRole;"
+	docker exec $postgres psql -U postgres -d artex_gateway_fixture -v ON_ERROR_STOP=1 -c $roleSQL | Out-Null
+	Assert-Docker 'create restricted disposable gateway role'
+	$gatewayDSN = "postgres://${gatewayRole}:fixture@${postgres}:5432/artex_gateway_fixture?sslmode=disable"
+	$roleCheck = docker run --rm --pull=never --network $network --read-only --cap-drop=ALL `
+	    --security-opt=no-new-privileges:true --user 10001:10001 --memory=256m --pids-limit=64 `
+	    -e ARTEX_PG_DSN=$gatewayDSN $GatewayImage --action=privileges
+	Assert-Docker 'verify gateway database role privileges'
+	if ($roleCheck -ne 'ROLE_OK') { throw "unexpected gateway role check: $roleCheck" }
 
     docker run -d --rm --pull=never --network $network --name $gateway `
         --label org.artex.test=db-gateway-policy --read-only --cap-drop=ALL `
         --security-opt=no-new-privileges:true --user 10001:10001 `
         --memory=256m --pids-limit=64 `
         --mount "type=volume,src=$volume,dst=/run/artex-gateway" `
-        -e ARTEX_PG_DSN=$dsn $GatewayImage "--campaign=$campaignID" "--socket=$socket" | Out-Null
+        -e ARTEX_PG_DSN=$gatewayDSN $GatewayImage "--campaign=$campaignID" "--socket=$socket" | Out-Null
     Assert-Docker 'start database-backed Go gateway'
     $containers.Add($gateway)
     docker run -d --rm --pull=never --network none --name $sandbox `
@@ -174,7 +184,7 @@ print("DB_GATEWAY_" + mode.upper() + "_OK")
     $outage = docker exec $sandbox /usr/local/bin/python3 -c $client $socket $targetIP $postgres after
     Assert-Docker 'deny CONNECT while policy database is unavailable'
     if ($outage -ne 'DB_GATEWAY_AFTER_OK') { throw "unexpected policy outage result: $outage" }
-    Write-Output 'DATABASE POLICY FIXTURE ONLY: approved Go CONNECT succeeded; direct IP, other hostname and PostgreSQL endpoint failed; revocation produced a denial row; policy-database outage denied a new connection.'
+    Write-Output 'DATABASE POLICY FIXTURE ONLY: restricted gateway role passed; approved Go CONNECT succeeded; direct IP, other hostname and PostgreSQL endpoint failed; revocation produced a denial row; policy-database outage denied a new connection.'
 } finally {
     foreach ($name in $containers) { docker rm -f -v $name 2>$null | Out-Null }
     if ($volumeCreated) { docker volume rm $volume 2>$null | Out-Null }
