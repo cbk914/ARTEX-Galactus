@@ -39,7 +39,9 @@ const (
 	minPasswordRunes = 12
 	maxPasswordBytes = 72
 
-	pwdLimitTokenPrefix = "tok:"
+	pwdLimitTokenPrefix  = "tok:"
+	browserSessionCookie = "artex_session"
+	legacyBrowserCookie  = "artex_token"
 )
 
 // errDataSourceUnavailable is the uniform reply when a password-related read fails.
@@ -288,20 +290,20 @@ func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
 	}
-	if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
+	if c, err := r.Cookie(browserSessionCookie); err == nil && c.Value != "" {
 		return c.Value
 	}
 	return ""
 }
 
 // cookieAuthenticated reports whether extractToken takes the session from the
-// artex_token cookie. The browser attaches that cookie on its own, to requests
+// server-owned cookie. The browser attaches that cookie on its own, to requests
 // a foreign page makes as well; a bearer token is put there by the caller.
 func cookieAuthenticated(r *http.Request) bool {
 	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 		return false
 	}
-	c, err := r.Cookie("artex_token")
+	c, err := r.Cookie(browserSessionCookie)
 	return err == nil && c.Value != ""
 }
 
@@ -359,7 +361,7 @@ func browserCookieSecure(r *http.Request) bool {
 
 func setBrowserSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
 	http.SetCookie(w, &http.Cookie{
-		Name: "artex_token", Value: token, Path: "/",
+		Name: browserSessionCookie, Value: token, Path: "/",
 		HttpOnly: true, Secure: browserCookieSecure(r), SameSite: http.SameSiteLaxMode,
 		MaxAge: int(jwtTTL / time.Second),
 	})
@@ -367,7 +369,14 @@ func setBrowserSessionCookie(w http.ResponseWriter, r *http.Request, token strin
 
 func clearBrowserSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
-		Name: "artex_token", Path: "/", MaxAge: -1,
+		Name: browserSessionCookie, Path: "/", MaxAge: -1,
+		HttpOnly: true, Secure: browserCookieSecure(r), SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func clearLegacyBrowserCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name: legacyBrowserCookie, Path: "/", MaxAge: -1,
 		HttpOnly: true, Secure: browserCookieSecure(r), SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -451,23 +460,45 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"initialized": hash != ""})
 }
 
-// authSession lets the static browser UI check its HttpOnly cookie without
-// exposing the token to JavaScript. A valid legacy script-written cookie is
-// replaced with the server-owned flags during migration.
+// authSession checks the server-owned cookie and retires a script-written
+// legacy cookie. The old token is revoked before the replacement is issued.
 func (s *Server) authSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	cookie, err := r.Cookie("artex_token")
-	if err != nil || cookie.Value == "" {
-		writeJSON(w, 200, map[string]any{"authenticated": false})
-		return
+	current, currentErr := r.Cookie(browserSessionCookie)
+	currentOK := currentErr == nil && current.Value != "" && s.sessionOK(current.Value)
+	legacy, legacyErr := r.Cookie(legacyBrowserCookie)
+	if legacyErr == nil && legacy.Value != "" {
+		if s.sessionOK(legacy.Value) {
+			claims, valid := parseSessionClaims(legacy.Value, s.jwtKey)
+			if !valid || s.revocations == nil {
+				writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+				return
+			}
+			var replacement string
+			if !currentOK || current.Value == legacy.Value {
+				// A new cookie carrying the exposed token is not a safe session.
+				var err error
+				replacement, err = signJWTVersion(s.jwtKey, *claims.Pwd)
+				if err != nil {
+					writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+					return
+				}
+			}
+			if err := s.revocations.RevokeSession(legacy.Value, claims.ExpiresAt.Time); err != nil {
+				writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+				return
+			}
+			if replacement != "" {
+				setBrowserSessionCookie(w, r, replacement)
+				currentOK = true
+			}
+		}
+		clearLegacyBrowserCookie(w, r)
 	}
-	if !s.sessionOK(cookie.Value) {
+	if !currentOK && currentErr == nil {
 		clearBrowserSessionCookie(w, r)
-		writeJSON(w, 200, map[string]any{"authenticated": false})
-		return
 	}
-	setBrowserSessionCookie(w, r, cookie.Value)
-	writeJSON(w, 200, map[string]any{"authenticated": true})
+	writeJSON(w, 200, map[string]any{"authenticated": currentOK})
 }
 
 // authMigrate rotates a legacy localStorage bearer into a server-owned cookie.
@@ -516,7 +547,7 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "cross-origin cookie logout refused")
 		return
 	}
-	cookie, _ := r.Cookie("artex_token")
+	cookie, _ := r.Cookie(browserSessionCookie)
 	claims, valid := parseSessionClaims(cookie.Value, s.jwtKey)
 	if !valid || !s.sessionOK(cookie.Value) {
 		writeErr(w, http.StatusUnauthorized, "session is invalid or expired")
@@ -526,11 +557,31 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
 		return
 	}
+	legacy, legacyErr := r.Cookie(legacyBrowserCookie)
+	if legacyErr == nil && legacy.Value != "" && legacy.Value != cookie.Value {
+		legacyClaims, valid := parseSessionClaims(legacy.Value, s.jwtKey)
+		if valid && *legacyClaims.Pwd == s.pwdVersion.Load() {
+			revoked, err := s.revocations.IsSessionRevoked(legacy.Value)
+			if err != nil {
+				writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+				return
+			}
+			if !revoked {
+				if err := s.revocations.RevokeSession(legacy.Value, legacyClaims.ExpiresAt.Time); err != nil {
+					writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+					return
+				}
+			}
+		}
+	}
 	if err := s.revocations.RevokeSession(cookie.Value, claims.ExpiresAt.Time); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
 		return
 	}
 	clearBrowserSessionCookie(w, r)
+	if legacyErr == nil {
+		clearLegacyBrowserCookie(w, r)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

@@ -119,8 +119,8 @@ func TestBrowserLoginIssuesServerCookieWithoutTokenBody(t *testing.T) {
 				t.Fatal("browser login exposed the JWT in the response body")
 			}
 			cookies := w.Result().Cookies()
-			if len(cookies) != 1 || cookies[0].Name != "artex_token" {
-				t.Fatalf("cookies=%v, want one artex_token", cookies)
+			if len(cookies) != 1 || cookies[0].Name != browserSessionCookie {
+				t.Fatalf("cookies=%v, want one %s", cookies, browserSessionCookie)
 			}
 			c := cookies[0]
 			if !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.Secure != tc.secure || c.MaxAge != int(jwtTTL/time.Second) || !s.sessionOK(c.Value) {
@@ -149,30 +149,34 @@ func TestBrowserSessionUpgradeLogoutAndLocalStreamCORS(t *testing.T) {
 		t.Fatal(err)
 	}
 	check := httptest.NewRequest(http.MethodGet, "http://localhost:8787/api/auth/session", nil)
-	check.AddCookie(&http.Cookie{Name: "artex_token", Value: token})
+	check.AddCookie(&http.Cookie{Name: legacyBrowserCookie, Value: token})
 	w := httptest.NewRecorder()
 	s.authSession(w, check)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"authenticated":true`) {
 		t.Fatalf("session status=%d body=%s", w.Code, w.Body.String())
 	}
-	if cookies := w.Result().Cookies(); len(cookies) != 1 || !cookies[0].HttpOnly || !s.sessionOK(cookies[0].Value) {
+	if cookies := w.Result().Cookies(); len(cookies) != 2 || cookies[0].Name != browserSessionCookie || !cookies[0].HttpOnly || !s.sessionOK(cookies[0].Value) || cookies[1].Name != legacyBrowserCookie || cookies[1].MaxAge != -1 || s.sessionOK(token) {
 		t.Fatalf("legacy cookie was not upgraded: %v", cookies)
 	}
+	legacyBearer, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	migrate := httptest.NewRequest(http.MethodPost, "http://localhost:8787/api/auth/migrate", nil)
-	migrate.Header.Set("Authorization", "Bearer "+token)
+	migrate.Header.Set("Authorization", "Bearer "+legacyBearer)
 	migrate.Header.Set("X-ARTEX-Browser-Session", "1")
 	migrate.Header.Set("Origin", "http://localhost:8787")
 	w = httptest.NewRecorder()
 	s.authMigrate(w, migrate)
 	cookies := w.Result().Cookies()
-	if w.Code != 200 || len(cookies) != 1 || !cookies[0].HttpOnly || strings.Contains(w.Body.String(), token) {
+	if w.Code != 200 || len(cookies) != 1 || cookies[0].Name != browserSessionCookie || !cookies[0].HttpOnly || strings.Contains(w.Body.String(), legacyBearer) {
 		t.Fatalf("migration status=%d cookies=%v body=%s", w.Code, cookies, w.Body.String())
 	}
 	migratedToken := cookies[0].Value
-	if migratedToken == token || s.sessionOK(token) || !s.sessionOK(migratedToken) {
+	if migratedToken == legacyBearer || s.sessionOK(legacyBearer) || !s.sessionOK(migratedToken) {
 		t.Fatal("migration reused the legacy bearer or failed to revoke it")
 	}
-	oldClaims, oldValid := parseSessionClaims(token, s.jwtKey)
+	oldClaims, oldValid := parseSessionClaims(legacyBearer, s.jwtKey)
 	newClaims, newValid := parseSessionClaims(migratedToken, s.jwtKey)
 	if !oldValid || !newValid || *newClaims.Pwd != *oldClaims.Pwd {
 		t.Fatal("migration changed the authenticated password version")
@@ -189,7 +193,7 @@ func TestBrowserSessionUpgradeLogoutAndLocalStreamCORS(t *testing.T) {
 		t.Fatalf("foreign migration status=%d cookies=%v", w.Code, w.Result().Cookies())
 	}
 	foreign := httptest.NewRequest(http.MethodPost, "http://localhost:8787/api/auth/logout", nil)
-	foreign.AddCookie(&http.Cookie{Name: "artex_token", Value: migratedToken})
+	foreign.AddCookie(&http.Cookie{Name: browserSessionCookie, Value: migratedToken})
 	foreign.Header.Set("Origin", "https://evil.example")
 	w = httptest.NewRecorder()
 	s.authLogout(w, foreign)
@@ -197,7 +201,7 @@ func TestBrowserSessionUpgradeLogoutAndLocalStreamCORS(t *testing.T) {
 		t.Fatalf("foreign logout status=%d cookies=%v", w.Code, w.Result().Cookies())
 	}
 	logout := httptest.NewRequest(http.MethodPost, "http://localhost:8787/api/auth/logout", nil)
-	logout.AddCookie(&http.Cookie{Name: "artex_token", Value: migratedToken})
+	logout.AddCookie(&http.Cookie{Name: browserSessionCookie, Value: migratedToken})
 	logout.Header.Set("Origin", "http://localhost:8787")
 	w = httptest.NewRecorder()
 	s.authLogout(w, logout)
@@ -264,5 +268,74 @@ func TestBrowserMigrationRequiresDurableRevocationBeforeCookie(t *testing.T) {
 	s.authMigrate(w, request)
 	if cookies := w.Result().Cookies(); w.Code != http.StatusOK || len(cookies) != 1 || cookies[0].Value == legacy || !s.sessionOK(cookies[0].Value) || s.sessionOK(legacy) {
 		t.Fatalf("retry did not rotate the legacy session: status=%d cookies=%v", w.Code, cookies)
+	}
+}
+
+func TestLegacyBrowserCookieRequiresDurableRevocation(t *testing.T) {
+	store := &sessionRevocationsStub{tokens: make(map[string]bool), revokeErr: errors.New("database unavailable")}
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: store}
+	legacy, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "http://localhost:8787/api/auth/session", nil)
+	r.AddCookie(&http.Cookie{Name: legacyBrowserCookie, Value: legacy})
+	if extractToken(r) != "" || cookieAuthenticated(r) {
+		t.Fatal("script-written legacy cookie still authorizes API requests")
+	}
+	w := httptest.NewRecorder()
+	s.authSession(w, r)
+	if w.Code != http.StatusServiceUnavailable || len(w.Result().Cookies()) != 0 || !s.sessionOK(legacy) {
+		t.Fatalf("failed revocation issued a session: status=%d cookies=%v", w.Code, w.Result().Cookies())
+	}
+	store.revokeErr = nil
+	w = httptest.NewRecorder()
+	s.authSession(w, r)
+	cookies := w.Result().Cookies()
+	if w.Code != http.StatusOK || len(cookies) != 2 || cookies[0].Name != browserSessionCookie || !cookies[0].HttpOnly || cookies[0].Value == legacy || !s.sessionOK(cookies[0].Value) || cookies[1].Name != legacyBrowserCookie || cookies[1].MaxAge != -1 || s.sessionOK(legacy) {
+		t.Fatalf("legacy cookie was not retired: status=%d cookies=%v", w.Code, cookies)
+	}
+}
+
+func TestBrowserSessionRetiresSeparateLegacyCookie(t *testing.T) {
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &sessionRevocationsStub{tokens: make(map[string]bool)}}
+	current, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "http://localhost:8787/api/auth/session", nil)
+	r.AddCookie(&http.Cookie{Name: browserSessionCookie, Value: current})
+	r.AddCookie(&http.Cookie{Name: legacyBrowserCookie, Value: legacy})
+	w := httptest.NewRecorder()
+	s.authSession(w, r)
+	cookies := w.Result().Cookies()
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"authenticated":true`) || len(cookies) != 1 || cookies[0].Name != legacyBrowserCookie || cookies[0].MaxAge != -1 || !s.sessionOK(current) || s.sessionOK(legacy) {
+		t.Fatalf("separate legacy cookie was not retired: status=%d cookies=%v", w.Code, cookies)
+	}
+}
+
+func TestBrowserLogoutRevokesBothCookieTokens(t *testing.T) {
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &sessionRevocationsStub{tokens: make(map[string]bool)}}
+	current, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "http://localhost:8787/api/auth/logout", nil)
+	r.Header.Set("Origin", "http://localhost:8787")
+	r.AddCookie(&http.Cookie{Name: browserSessionCookie, Value: current})
+	r.AddCookie(&http.Cookie{Name: legacyBrowserCookie, Value: legacy})
+	w := httptest.NewRecorder()
+	s.authLogout(w, r)
+	cookies := w.Result().Cookies()
+	if w.Code != http.StatusOK || len(cookies) != 2 || cookies[0].Name != browserSessionCookie || cookies[0].MaxAge != -1 || cookies[1].Name != legacyBrowserCookie || cookies[1].MaxAge != -1 || s.sessionOK(current) || s.sessionOK(legacy) {
+		t.Fatalf("logout did not retire both tokens: status=%d cookies=%v", w.Code, cookies)
 	}
 }

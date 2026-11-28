@@ -57,7 +57,7 @@ func TestNetworkDecisionOperatorRoutesRemainStaged(t *testing.T) {
 	}
 	foreign := httptest.NewRequest(http.MethodPost, base, strings.NewReader(`{}`))
 	foreign.Header.Set("Content-Type", "application/json")
-	foreign.Header.Set("Cookie", "artex_token="+token)
+	foreign.Header.Set("Cookie", browserSessionCookie+"="+token)
 	foreign.Header.Set("Origin", "https://evil.example")
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, foreign)

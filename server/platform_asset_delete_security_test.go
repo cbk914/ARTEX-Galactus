@@ -55,7 +55,7 @@ func TestGlobalHostDeletionRequiresOperatorSession(t *testing.T) {
 	}
 	foreign := httptest.NewRequest(http.MethodDelete, path, strings.NewReader(`{"host":"`+host+`","confirm_host":"`+host+`"}`))
 	foreign.Header.Set("Content-Type", "application/json")
-	foreign.Header.Set("Cookie", "artex_token="+token)
+	foreign.Header.Set("Cookie", browserSessionCookie+"="+token)
 	foreign.Header.Set("Origin", "https://evil.example")
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, foreign)

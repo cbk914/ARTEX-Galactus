@@ -19,7 +19,7 @@ if ($login.StatusCode -ne 200 -or ($login.Content | ConvertFrom-Json).ok -ne $tr
     $login.Content -match 'token' -or $setCookie -notmatch 'HttpOnly' -or $setCookie -notmatch 'SameSite=Lax') {
     throw 'Browser login contract failed'
 }
-$cookie = $session.Cookies.GetCookies($base)['artex_token']
+$cookie = $session.Cookies.GetCookies($base)['artex_session']
 if (-not $cookie -or -not $cookie.HttpOnly) { throw 'Browser cookie missing' }
 $check = Invoke-RestMethod -Uri "$base/api/auth/session" -WebSession $session
 if (-not $check.authenticated) { throw 'Session cookie rejected' }

@@ -114,7 +114,7 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 	// This endpoint bypasses requireAuth and must enforce the same origin rule
 	// when the browser supplies the session cookie automatically.
 	foreign := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(`{"old_password":"correct-horse-2","new_password":"attacker-chosen-3"}`))
-	foreign.AddCookie(&http.Cookie{Name: "artex_token", Value: logged.Token})
+	foreign.AddCookie(&http.Cookie{Name: browserSessionCookie, Value: logged.Token})
 	foreign.Header.Set("Origin", "https://evil.example")
 	w = httptest.NewRecorder()
 	s.authChangePassword(w, foreign)
