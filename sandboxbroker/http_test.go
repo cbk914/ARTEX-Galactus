@@ -62,6 +62,30 @@ func TestBrokerStatusFailsClosedAfterAmbiguousCreation(t *testing.T) {
 	}
 }
 
+func TestBrokerStatusFailsClosedWhenDockerImageUnavailable(t *testing.T) {
+	engine := &fakeEngine{}
+	broker, err := New(engine, testImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := newHTTPHandler(broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := brokerRequest(t, handler, http.MethodGet, "/v1/status", ""); got.Code != http.StatusNoContent {
+		t.Fatalf("initial status = %d", got.Code)
+	}
+	engine.failure = "image"
+	got := brokerRequest(t, handler, http.MethodGet, "/v1/status", "")
+	if got.Code != http.StatusServiceUnavailable || strings.Contains(got.Body.String(), "image failure") {
+		t.Fatalf("unavailable image status = %d body = %q", got.Code, got.Body.String())
+	}
+	engine.failure = ""
+	if got := brokerRequest(t, handler, http.MethodGet, "/v1/status", ""); got.Code != http.StatusNoContent {
+		t.Fatalf("recovered status = %d", got.Code)
+	}
+}
+
 func TestBrokerHTTPUsesOpaqueHandleWithoutCampaignSelectorOnRun(t *testing.T) {
 	engine := &fakeEngine{}
 	broker, err := New(engine, testImage)

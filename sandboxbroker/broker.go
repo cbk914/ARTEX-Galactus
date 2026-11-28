@@ -85,7 +85,18 @@ type Broker struct {
 }
 
 // ready reports whether the broker can safely accept new sandbox creation.
-func (b *Broker) ready() bool {
+func (b *Broker) ready(ctx context.Context) bool {
+	b.mu.Lock()
+	unsafe := b.creationUnsafe
+	b.mu.Unlock()
+	if unsafe {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if b.engine.CheckImage(probeCtx, b.image) != nil {
+		return false
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return !b.creationUnsafe

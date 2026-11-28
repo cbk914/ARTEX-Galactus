@@ -26,7 +26,7 @@ func newHTTPHandler(broker *Broker) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if !broker.ready() {
+		if !broker.ready(r.Context()) {
 			writeBrokerError(w, http.StatusServiceUnavailable, "sandbox unavailable")
 			return
 		}
