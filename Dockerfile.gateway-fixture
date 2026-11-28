@@ -1,0 +1,13 @@
+# Disposable, offline synthetic policy fixture. Never use as an operational gateway.
+FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY networkpolicy/ networkpolicy/
+COPY networkgateway/ networkgateway/
+ENV GOPROXY=off GOSUMDB=off CGO_ENABLED=0
+RUN go build -trimpath -o /gateway ./networkgateway/testdata/unixfixture
+
+FROM scratch
+COPY --from=build /gateway /gateway
+USER 10001:10001
+ENTRYPOINT ["/gateway"]
