@@ -156,6 +156,76 @@ func TestGatewayUnixRejectsUnsafeSocketPaths(t *testing.T) {
 	}
 }
 
+func TestGatewayUnixBoundsIncompleteHeaderConnections(t *testing.T) {
+	gateway, err := New(9, fixedUnixGate{}, func(context.Context, networkpolicy.Denial) error { return nil }, Limits{MaxConcurrent: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "gateway.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- ServeUnix(ctx, path, gateway) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("stop gateway: %v", err)
+		}
+	}()
+	for i := 0; i < 100; i++ {
+		if _, err := os.Lstat(path); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Six partial headers fill the accepted-connection budget for one tunnel
+	// slot. They never enter the CONNECT handler or consume its tunnel slot.
+	var held []net.Conn
+	defer func() {
+		for _, conn := range held {
+			conn.Close()
+		}
+	}()
+	for i := 0; i < 6; i++ {
+		conn, err := net.DialTimeout("unix", path, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, conn)
+		if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: "); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	queued, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queued.Close()
+	if _, err := io.WriteString(queued, "GET / HTTP/1.1\r\nHost: local\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := queued.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bufio.NewReader(queued).ReadString('\n'); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("excess connection was served while the accepted budget was full: %v", err)
+	}
+	if err := held[0].Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := queued.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	status, err := bufio.NewReader(queued).ReadString('\n')
+	if err != nil || !strings.Contains(status, "405 Method Not Allowed") {
+		t.Fatalf("queued connection did not resume after release: %q, %v", status, err)
+	}
+}
+
 func TestGatewayPeerListenerRejectsWrongUID(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "peer.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})

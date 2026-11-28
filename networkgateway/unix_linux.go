@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"golang.org/x/net/netutil"
 )
 
 // ServeUnix exposes one campaign gateway to a same-UID executor through a
@@ -42,7 +44,10 @@ func ServeUnix(ctx context.Context, socketPath string, gateway *Gateway) error {
 		MaxHeaderBytes:    8 << 10,
 	}
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(gatewayPeerListener{listener, uint32(os.Geteuid())}) }()
+	// Tunnel slots do not count peers stalled before a complete HTTP header.
+	// Bound those accepted sockets as well, including idle keep-alive peers.
+	peers := netutil.LimitListener(gatewayPeerListener{listener, uint32(os.Geteuid())}, gateway.limits.MaxConcurrent*2+4)
+	go func() { done <- server.Serve(peers) }()
 	select {
 	case err := <-done:
 		if errors.Is(err, http.ErrServerClosed) {
