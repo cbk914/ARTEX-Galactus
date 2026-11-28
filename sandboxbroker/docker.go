@@ -136,6 +136,28 @@ func NewDockerEngine(dockerPath string) (*DockerEngine, error) {
 	return &DockerEngine{runner: cliRunner{path: dockerPath}}, nil
 }
 
+// CheckAggregateMemory admits a broker only when its configured campaign
+// capacity could consume at most half of Docker's reported host memory. This leaves
+// room for the control plane and unrelated containers without changing the
+// fixed per-sandbox memory and swap limits.
+func (d *DockerEngine) CheckAggregateMemory(ctx context.Context, sandboxes int) error {
+	if sandboxes < 1 || sandboxes > MaxSandboxLimit {
+		return errors.New("invalid sandbox capacity")
+	}
+	output, err := d.runner.Run(ctx, "info", "--format", "{{.MemTotal}}")
+	if err != nil {
+		return fmt.Errorf("read Docker host memory: %w", err)
+	}
+	hostMemory, err := strconv.ParseInt(strings.TrimSpace(string(output)), 10, 64)
+	if err != nil || hostMemory <= 0 {
+		return errors.New("Docker host memory is unavailable")
+	}
+	if int64(sandboxes) > hostMemory/(2*memoryLimit) {
+		return fmt.Errorf("sandbox capacity %d exceeds half of Docker host memory at %d MiB per sandbox", sandboxes, memoryLimit>>20)
+	}
+	return nil
+}
+
 type imageInfo struct {
 	ID          string   `json:"Id"`
 	RepoDigests []string `json:"RepoDigests"`

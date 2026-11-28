@@ -85,6 +85,33 @@ func reviewedSandboxEnv() []string {
 	return entries
 }
 
+func TestDockerAggregateMemoryAdmission(t *testing.T) {
+	r := &recordingRunner{responses: map[string][]byte{"info": []byte("8589934592\n")}}
+	d := &DockerEngine{runner: r}
+	if err := d.CheckAggregateMemory(context.Background(), 8); err != nil {
+		t.Fatalf("rejected half-memory capacity: %v", err)
+	}
+	if len(r.calls) != 1 || !reflect.DeepEqual(r.calls[0], []string{"info", "--format", "{{.MemTotal}}"}) {
+		t.Fatalf("unexpected Docker capacity query: %v", r.calls)
+	}
+	if err := d.CheckAggregateMemory(context.Background(), 9); err == nil {
+		t.Fatal("accepted aggregate sandbox memory above half of Docker host capacity")
+	}
+	for _, output := range []string{"", "0", "-1", "not-a-number"} {
+		r.responses["info"] = []byte(output)
+		if err := d.CheckAggregateMemory(context.Background(), 1); err == nil {
+			t.Fatalf("accepted unavailable Docker host memory %q", output)
+		}
+	}
+	r.failure = "info"
+	if err := d.CheckAggregateMemory(context.Background(), 1); err == nil {
+		t.Fatal("accepted failed Docker host-memory query")
+	}
+	if err := d.CheckAggregateMemory(context.Background(), MaxSandboxLimit+1); err == nil {
+		t.Fatal("accepted sandbox count above hard ceiling")
+	}
+}
+
 func TestDockerCreateUsesFixedPolicy(t *testing.T) {
 	id := strings.Repeat("a", 64)
 	r := &recordingRunner{responses: map[string][]byte{"create": []byte(id + "\n")}}

@@ -31,6 +31,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	capacityCtx, cancelCapacity := context.WithTimeout(context.Background(), 10*time.Second)
+	err = engine.CheckAggregateMemory(capacityCtx, maxSandboxes)
+	cancelCapacity()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	identity, err := sandboxbroker.OpenBrokerIdentity(socketPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
