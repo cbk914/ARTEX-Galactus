@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -179,7 +179,7 @@ func (s *Server) deleteRemoteTaskArchiveContext(ctx context.Context, job *pgdb.T
 	}
 	if err := s.recoverRemoteArchiveJournalContext(ctx, journal); err != nil {
 		// The task is gone; the durable outbox retries the remaining object cleanup.
-		log.Printf("[task-archive] archive %d deleted; remote cleanup pending: %v", job.ID, err)
+		slog.Warn("[task-archive] archive deleted, remote cleanup pending", "archive_id", job.ID, "err", err)
 	}
 	return nil
 }

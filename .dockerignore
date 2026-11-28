@@ -5,7 +5,7 @@ web/.next
 web/out
 server/webui/dist
 /artex
-data
+/data
 keys
 backups
 .env

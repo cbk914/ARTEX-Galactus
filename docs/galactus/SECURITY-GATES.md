@@ -10,6 +10,6 @@ Current state: **optional integrations disabled / not packaged**.
 6. Keep SolidityScan disabled unless the operator authorizes source transfer to the provider. Its MIT server license does not authorize service access or source upload.
 7. Restrict any ARTEX MCP bridge to read-only, scoped operations; no task creation or control from the reference implementation by default.
 8. Run source and network-level regression checks in disposable environments before enabling any integration.
-9. Review database migration, backup, and rollback paths before operational upgrade. Runtime schema 14 is behind source 17.
+9. Review database migration, backup, and rollback paths before operational upgrade. Runtime schema 14 is behind source 18.
 
 Gate evidence and outcomes belong in IMPLEMENTATION-STATE.md. No gate is marked passed by a design note alone.

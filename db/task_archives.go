@@ -295,6 +295,12 @@ LIMIT 1`, taskID).Scan(&dependent)
 		}
 		sources = append(sources, id)
 	}
+	// Next closes rows on an error, after which Close returns nil: only Err
+	// reports a failure partway through the result set.
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
@@ -675,6 +681,12 @@ func (d *DB) snapshotTaskArchive(ctx context.Context, taskID int64, llmRecords i
 			return nil, err
 		}
 		sources = append(sources, id)
+	}
+	// Next closes rows on an error, after which Close returns nil: only Err
+	// reports a failure partway through the result set.
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
