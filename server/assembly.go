@@ -298,7 +298,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, taskIsolation fu
 		// and therefore never includes ToolSet-backed domain tools. Per-task instances
 		// in the base always win: inList is built from the original incoming list so a
 		// worker's own upsert_asset is never shadowed by the server-level registry copy.
-		if len(domainReg) > 0 {
+		if len(domainReg) > 0 && !isolated {
 			inList := make(map[string]bool, len(tools))
 			for _, t := range tools {
 				inList[t.Name()] = true

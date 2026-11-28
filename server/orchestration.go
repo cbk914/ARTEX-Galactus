@@ -41,6 +41,14 @@ func jsonResult(v any) (actool.Result, error) {
 //
 //nolint:unused // used as the hostTools provider in wireAgentAugment
 func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
+	if s.taskSandboxes != nil {
+		rows, err := s.m.pg.ListCustomTools()
+		if err != nil {
+			log.Printf("[custom-tool] isolated catalog load failed: %v", err)
+			return nil, nil
+		}
+		return s.isolatedCustomHostTools(rows)
+	}
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
@@ -58,6 +66,24 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	for _, t := range rows {
 		if t.Deferred && t.Enabled {
 			deferred[t.Key] = t.Agents
+		}
+	}
+	return tools, deferred
+}
+
+// isolatedCustomHostTools admits only custom commands and Python scripts.
+// Their call paths use the task-bound broker. Global traffic, orchestration,
+// retest, platform and host HTTP tools have no campaign-private authority.
+func (s *Server) isolatedCustomHostTools(rows []*db.Tool) ([]actool.CoreTool, map[string][]string) {
+	var tools []actool.CoreTool
+	deferred := map[string][]string{}
+	for _, row := range rows {
+		if row == nil || !row.Enabled || (row.Kind != "command" && row.Kind != "script") {
+			continue
+		}
+		tools = append(tools, s.buildCustomTool(row))
+		if row.Deferred {
+			deferred[row.Key] = row.Agents
 		}
 	}
 	return tools, deferred
