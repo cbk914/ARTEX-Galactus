@@ -43,6 +43,11 @@ type Config struct {
 	// optionally with user:pass@ credentials). Empty means direct — it does NOT
 	// fall back to the standard *_PROXY environment variables.
 	Proxy string
+	// NoProxy lists the destinations that bypass Proxy and are reached
+	// directly: comma-separated host / host:port / .domain / CIDR entries, or
+	// "*" to bypass the proxy for every destination. Empty (the default) keeps
+	// every request on the proxy. Set from ARTEX_LLM_NO_PROXY.
+	NoProxy string
 	// RatePerSecond / RatePerMinute cap the shared request rate across ALL agents
 	// using the provider (0 = that window unlimited).
 	RatePerSecond float64
@@ -243,6 +248,7 @@ const defaultOpenAIResponsesModel = "gpt-6.2-sol"
 //	ARTEX_LLM_MODEL    = model id        (default: per provider)
 //	ARTEX_LLM_BASE_URL = endpoint        (optional; ollama defaults to localhost:11434/v1)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
+//	ARTEX_LLM_NO_PROXY = bypass list      (optional; host/host:port/.domain/CIDR, or "*")
 //	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials (unused for ollama)
 func FromEnv() (Config, bool) {
 	// Case- and space-insensitive: "Ollama" used to miss every case below and
@@ -266,6 +272,7 @@ func FromEnv() (Config, bool) {
 		BaseURL: os.Getenv("ARTEX_LLM_BASE_URL"),
 		Model:   os.Getenv("ARTEX_LLM_MODEL"),
 		Proxy:   strings.TrimSpace(os.Getenv("ARTEX_LLM_PROXY")),
+		NoProxy: strings.TrimSpace(os.Getenv(noProxyEnv)),
 		// Streaming by default; ARTEX_LLM_STREAM=false/0/off explicitly switches to
 		// non-streaming.
 		Stream: !isFalsy(os.Getenv("ARTEX_LLM_STREAM")),
@@ -414,7 +421,7 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
-	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, c.UserAgent)
+	client, err := quotaAwareHTTPClient(c.Proxy, c.NoProxy, c.SessionHeaderKey, c.UserAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -610,7 +617,12 @@ func requestBodySnapshot(req *http.Request) string {
 	return string(b)
 }
 
-func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Client, error) {
+// quotaAwareHTTPClient builds the HTTP client every LLM request goes through.
+// The proxy is used for every destination except the ones the noProxy list
+// bypasses: a SOCKS5/Tor proxy cannot reach a private model server (LM Studio
+// on host.docker.internal, Ollama on the LAN), so those requests must go out
+// directly. An empty noProxy list keeps the historical behaviour.
+func quotaAwareHTTPClient(proxy, noProxy, sessionHeaderKey, userAgent string) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	proxy = strings.TrimSpace(proxy)
 	if proxy == "" {
@@ -627,7 +639,13 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Clie
 		default:
 			return nil, fmt.Errorf("llm: unsupported proxy scheme %q (use http, https or socks5)", proxyURL.Scheme)
 		}
-		transport.Proxy = http.ProxyURL(proxyURL)
+		rules := parseNoProxy(noProxy)
+		transport.Proxy = func(req *http.Request) (*url.URL, error) {
+			if rules.bypass(req.URL) {
+				return nil, nil // direct connection: the proxy must not see this destination
+			}
+			return proxyURL, nil
+		}
 	}
 	return &http.Client{Transport: quotaAwareTransport{base: transport, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey), userAgent: strings.TrimSpace(userAgent)}}, nil
 }
