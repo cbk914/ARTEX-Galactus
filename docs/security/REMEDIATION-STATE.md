@@ -277,4 +277,6 @@ Two divergences from upstream, both inside `web/`:
 
 The generator's own docstring said the step was automated by a "Husky pre-push hook"; the hook in the tree is a pre-commit one, and the text now says so.
 
+`ARTEX_LLM_NO_PROXY` joins the sealed and scrubbed set in `server/env_scrub.go`: the bypass list names internal hosts, so like the proxy and the endpoint URL it is read only at startup and never handed to a child process. The linux environment-handoff test covers it.
+
 Verification: the hook was run exactly as Git runs it, from the repository root, and exited 0 leaving the tree unchanged (the generator reports "No changes in theme.ts", so it is idempotent against the committed file). `npx biome ci .` reports 0 errors, `npx tsc --noEmit` passes, `npm run test:i18n` passes 8/8 and the static build succeeds. The commit carrying these changes was made without `--no-verify`, so the fixed hook ran on it.
