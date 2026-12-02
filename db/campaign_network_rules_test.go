@@ -4,10 +4,56 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"strconv"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 )
+
+// totalMigrations and latestMigrationVersion read the embedded migration
+// directory, so a test that asserts the migration state follows the chain
+// instead of a hardcoded count.
+func totalMigrations(t *testing.T) int {
+	t.Helper()
+	entries, err := fs.ReadDir(migrationsFS(), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+			n++
+		}
+	}
+	return n
+}
+
+func latestMigrationVersion(t *testing.T) int {
+	t.Helper()
+	entries, err := fs.ReadDir(migrationsFS(), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		m := migrationNameRE.FindStringSubmatch(e.Name())
+		if m == nil {
+			t.Fatalf("migration %q does not follow NNNN_slug.sql", e.Name())
+		}
+		v, err := strconv.Atoi(m[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v > latest {
+			latest = v
+		}
+	}
+	return latest
+}
 
 func TestCampaignNetworkRulesMigrationPreservesPriorData(t *testing.T) {
 	dsn := scratchDSN(t, "networkupgrade")
@@ -16,8 +62,11 @@ func TestCampaignNetworkRulesMigrationPreservesPriorData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Everything before the campaign network rules migration, so the rest is
+	// applied by the open below. The cut is by version rather than by name,
+	// so a migration added after this one does not land in the prior set.
 	for _, entry := range entries {
-		if entry.Name() == "0028_campaign_network_rules.sql" || entry.Name() == "0029_network_direct_ip_intent.sql" {
+		if entry.IsDir() || entry.Name() >= "0028_" {
 			continue
 		}
 		content, err := fs.ReadFile(migrationsFS(), entry.Name())
@@ -48,7 +97,7 @@ func TestCampaignNetworkRulesMigrationPreservesPriorData(t *testing.T) {
 	}
 	defer after.Close()
 	var count, version int
-	if err := after.QueryRow(`SELECT count(*), max(version) FROM schema_migrations`).Scan(&count, &version); err != nil || count != 29 || version != 29 {
+	if err := after.QueryRow(`SELECT count(*), max(version) FROM schema_migrations`).Scan(&count, &version); err != nil || count != totalMigrations(t) || version != latestMigrationVersion(t) {
 		t.Fatalf("migration state %d/%d: %v", count, version, err)
 	}
 	var preserved string
@@ -68,8 +117,10 @@ func TestDirectIntentMigrationDefaultsToPeerOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Everything before the direct-IP intent migration, cut by version so a
+	// migration added after this one does not land in the prior set.
 	for _, entry := range entries {
-		if entry.Name() == "0029_network_direct_ip_intent.sql" {
+		if entry.IsDir() || entry.Name() >= "0029_" {
 			continue
 		}
 		content, err := fs.ReadFile(migrationsFS(), entry.Name())

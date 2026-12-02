@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -175,6 +176,13 @@ func samePath(a, b string) bool {
 	return a == b
 }
 
+// jwtIssuer and jwtAudience go into every new session token. Tokens issued
+// before they were added carry neither claim and are still accepted.
+const (
+	jwtIssuer   = "artex"
+	jwtAudience = "artex-api"
+)
+
 // sessionClaims carries the password version the token was signed under.
 // Two changes in the same second get different versions, so a cutoff based on
 // the issued-at second cannot leave the older token valid.
@@ -197,6 +205,8 @@ func signJWTVersion(key []byte, version int64) (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{
 		Pwd: &version,
 		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    jwtIssuer,
+			Audience:  jwt.ClaimStrings{jwtAudience},
 			Subject:   "ARTEX",
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(jwtTTL)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -205,21 +215,44 @@ func signJWTVersion(key []byte, version int64) (string, error) {
 	}).SignedString(key)
 }
 
-// parseSessionClaims applies the same token constraints for authorization and
-// approver attribution. A missing pwd claim is distinct from version zero.
-func parseSessionClaims(tokenStr string, key []byte) (*sessionClaims, bool) {
+// parseSessionJWT returns the claims of tokenStr when it is a valid,
+// non-expired session token. Only HS256 is accepted, the ARTEX subject, an
+// expiration and an explicit password version are required, and the issuer
+// and the audience are checked when present: a token issued before those
+// claims were added carries neither and stays valid until it expires.
+func parseSessionJWT(tokenStr string, key []byte) (*sessionClaims, bool) {
 	claims := &sessionClaims{}
 	t, err := jwt.ParseWithClaims(tokenStr, claims, func(*jwt.Token) (any, error) {
 		return key, nil
 	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
 		jwt.WithExpirationRequired(), jwt.WithSubject("ARTEX"))
-	return claims, err == nil && t.Valid && claims.Pwd != nil
+	if err != nil || !t.Valid {
+		return nil, false
+	}
+	// A missing password version is not version zero: a session token that
+	// does not carry one is not a session of this deployment.
+	if claims.Pwd == nil {
+		return nil, false
+	}
+	if claims.Issuer != "" && claims.Issuer != jwtIssuer {
+		return nil, false
+	}
+	if len(claims.Audience) > 0 && !slices.Contains(claims.Audience, jwtAudience) {
+		return nil, false
+	}
+	return claims, true
+}
+
+// parseSessionClaims applies the same token constraints for authorization and
+// approver attribution. A missing pwd claim is distinct from version zero.
+func parseSessionClaims(tokenStr string, key []byte) (*sessionClaims, bool) {
+	return parseSessionJWT(tokenStr, key)
 }
 
 // verifyJWT accepts only a current-version ARTEX session with all required claims.
 func verifyJWT(tokenStr string, key []byte, version int64) bool {
-	claims, ok := parseSessionClaims(tokenStr, key)
-	return ok && version >= 0 && *claims.Pwd == version
+	claims, ok := parseSessionJWT(tokenStr, key)
+	return ok && version >= 0 && claims.Pwd != nil && *claims.Pwd == version
 }
 
 // sessionOK reports whether token is still a session for the password version
@@ -277,9 +310,9 @@ func (s *Server) setPasswordVersion(n int64) {
 }
 
 // jwtSubject returns the subject of tokenStr when it is a valid, non-expired
-// HS256 token, and "" otherwise.
+// session token (parseSessionJWT), and "" otherwise.
 func jwtSubject(tokenStr string, key []byte) string {
-	claims, ok := parseSessionClaims(tokenStr, key)
+	claims, ok := parseSessionJWT(tokenStr, key)
 	if !ok {
 		return ""
 	}

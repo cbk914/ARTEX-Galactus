@@ -249,3 +249,19 @@ The two fixes closed here:
 - `server/customtool.go` gates the sandbox script path's code through `intercept.GateRenderedCommand`, the same gate the shipped script tool applies, so a script naming an unapproved target is refused before it runs.
 
 Verification of the patched tree: `go build ./...`, `go vet ./db/... ./server/...`, `gofmt -l db server`, the new regression tests (`TestFindDeletePattern`, `TestShutilRmtreePattern`, `TestSeedDefaultInterceptRulesV5AddsEquivalentDeleteRules`, `TestScriptToolWithInterpreterGatesUnapprovedTarget`) and the full `go test -p 1 ./...` suite.
+
+## Upstream sync (2026-12-02)
+
+Upstream `main` moved to `048e8a84` (65 commits past `v0.7.1`, 79 files, +3346/-172) and was merged into this fork. The merge produced two textual conflicts and one semantic conflict that git cannot see.
+
+Conflicts resolved:
+
+- `CHANGELOG.md`: both sides are kept. Upstream's new security entries and this fork's two entries are listed together.
+- `server/auth.go`: upstream replaced the strict token parser with a relaxed one (`parseSessionJWT`) that accepts tokens without the ARTEX subject, without an expiration and without a password version, so that tokens minted before the issuer and audience claims were added keep working. This fork keeps the stricter parser and adopts only the new checks on top of it: `parseSessionJWT` requires HS256, the ARTEX subject and an expiration; `verifyJWT` still requires an explicit password version equal to the current one, so a missing password claim stays distinct from version zero; and a token that carries an issuer or an audience other than ours is rejected. A token that carries neither is still accepted, so upgrading does not sign anyone out. `parseSessionClaims` remains as an alias for the callers in this fork.
+
+Semantic conflict (migration numbering): upstream added `db/migrations/0027_intercept_pending_summary.sql`, but this fork already uses 0027-0029 for the session revocation ledger, the campaign network rules and the direct-IP intent. The migration loader refuses a duplicated version, so upstream's migration was renumbered to `0030_intercept_pending_summary.sql`. The chain is now 0001-0026 (upstream), 0027-0029 (this fork) and 0030 (upstream). Nothing referenced the old file name.
+
+Adapted upstream test: `server/auth_jwt_test.go` builds `sessionClaims.Pwd` as an `int64`; this fork keeps the field as `*int64` so that a missing password version is distinct from version zero, so the test passes the value by pointer. No behaviour changes.
+
+Adapted migration test: `db/campaign_network_rules_test.go` cut the "prior" migration set by file name, so the migration upstream added after this fork's own ones landed in the prior set and the loader refused to apply the missing ones (migrations are appended, never inserted). The cut is now by version, and the expected migration count and latest version are read from the embedded migration directory instead of being hardcoded, so a later migration does not break the test again. The test's intent is unchanged.
+Verification of the synced tree: `gofmt -l .` clean, `go build ./...`, `go vet ./...`, the full `go test -p 1 ./...` suite, `npm ci`, `tsc --noEmit`, `biome ci src` with 0 errors, `test:i18n` and the sixteen frontend suites.
