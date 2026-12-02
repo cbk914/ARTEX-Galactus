@@ -370,6 +370,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV4(); err != nil {
 		return fmt.Errorf("seed intercept rules v4: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV5(); err != nil {
+		return fmt.Errorf("seed intercept rules v5: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -756,4 +759,62 @@ func (d *DB) seedDefaultInterceptRulesV4() error {
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v4", "done")
+}
+
+// findDeletePattern is the equivalent-tool rule for GHSA-2crf. The advisory's own
+// remediation asks for a rule for `find ... -delete` and for the equivalent
+// `find -exec rm`, because the rm rule alone does not see either form. The
+// pattern needs the delete verb or an rm exec, so a read-only find
+// (find / -name '*.log') is not intercepted.
+const findDeletePattern = `(?i)\bfind\b[^\n|]{0,200}?(?:-delete\b|-exec(?:dir)?\s+(?:[^\s;|]+/)?rm\b)`
+
+// shutilRmtreePattern is the Python equivalent-tool rule for GHSA-2crf:
+// shutil.rmtree removes a tree recursively. The spaces around the dot are
+// allowed because Python accepts `shutil . rmtree`.
+const shutilRmtreePattern = `(?i)\bshutil\s*\.\s*rmtree\b`
+
+// seedDefaultInterceptRulesV5 adds the equivalent destructive-delete rules that
+// GHSA-2crf's remediation asks for and that no upstream seed carries. Its own
+// flag, so it also lands on databases that already ran the v1-v4 seeds: editing
+// an existing seed would never reach them.
+func (d *DB) seedDefaultInterceptRulesV5() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v5"); v == "done" {
+		return nil
+	}
+	rules := []struct {
+		name     string
+		pattern  string
+		action   string
+		message  string
+		enabled  bool
+		priority int
+	}{
+		{
+			name:     "[built-in] Recursive delete via find",
+			pattern:  findDeletePattern,
+			action:   "deny",
+			message:  "Recursive delete is forbidden (find -delete / find -exec rm); it can permanently damage the system or the target machine environment",
+			enabled:  true,
+			priority: 100,
+		},
+		{
+			name:     "[built-in] Recursive delete via shutil.rmtree",
+			pattern:  shutilRmtreePattern,
+			action:   "deny",
+			message:  "Recursive delete is forbidden (shutil.rmtree); it can permanently damage the system or the target machine environment",
+			enabled:  true,
+			priority: 100,
+		},
+	}
+	for _, r := range rules {
+		if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+VALUES ($1, $2, $3, 'tool_input', 'regex', $4, $5, $6, false, 60, 'deny')
+ON CONFLICT DO NOTHING`,
+			r.name, r.enabled, r.priority, r.pattern, r.action, r.message,
+		); err != nil {
+			return fmt.Errorf("rule %q: %w", r.name, err)
+		}
+	}
+	return d.SetSetting("intercept_default_rules_v5", "done")
 }

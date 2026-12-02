@@ -675,6 +675,13 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 // With a campaign broker the script runs inside the task's own sandbox; without
 // one it runs in the panel process, as the script tool does.
 func (s *Server) runScriptToolWithInterpreter(ctx context.Context, key string, spec scriptExec, params map[string]any, tc *actool.ToolContext, interp string) (actool.Result, error) {
+	// The script's code can name a target (a URL or an IP literal in it); the hook
+	// read only the call's parameters. The target gate reads the script here, as
+	// runScriptTool does, and refuses a target the task has not approved before
+	// any of the script runs, in the sandbox path and in the local path alike.
+	if res := intercept.GateRenderedCommand(ctx, key, spec.Code); res.Code != "" {
+		return actool.Errorf(guard.TargetBlockMessage(res)), nil
+	}
 	runInfo := agent.RunInfoFrom(ctx)
 	if s.taskSandboxes != nil && !pureConversationRun(runInfo) {
 		if spec.TimeoutMs < 0 || spec.TimeoutMs > 30000 {

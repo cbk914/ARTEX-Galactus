@@ -234,3 +234,18 @@ Migration renumbering: the branch migrations `0015`, `0016` and `0017` were renu
 Verification of the merged tree: `go build ./...`, `go vet ./...` and `gofmt -l .` pass. The full `go test -p 1 ./...` suite passes in every package except two `server` tests, `TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser` and `TestSandboxSharedBrowserBlocksNonScopeNavigation`. Both fail identically on pristine upstream `8f91643b` on this host, because this network's DNS resolves the test domains (`*.test`, `app.example.com`) to `0.0.0.17`; they are environment failures, not merge regressions. On the frontend, `npm ci`, `tsc --noEmit`, `biome ci` and the `test:polling`, `test:replay`, `test:upload`, `test:traffic-stream`, `test:sse`, `test:auth` and `test:tamper-hooks` suites pass, and `test:i18n` passes with all four dictionaries at 2798 entries.
 
 Task-scoped chat attachments are still not admission-validated. That limitation is inherited from this branch and is not a regression introduced by the merge.
+
+## Upstream advisory verification (2026-12-02)
+
+GitHub published 31 security advisories for BaaRai/ARTEX on 2026-12-01 (and 8 earlier ones). Every one of them declares an affected range of `<= 0.7.0` and a state of `UNPATCHED`, which is misleading for a fork built on `v0.7.1`: upstream shipped the fixes for most of them in `v0.7.1`, which is the base of this merge.
+
+All 31 were verified against the merged tree, not against upstream, so that a fix regressed by the merge would show up as present. Result: 29 are fixed and inherited intact, 2 were closed by this branch (the two changes of this section), and none is still present in the vulnerable form. The verification matrix with the evidence for each advisory is kept outside the repository, in the operator's audit workspace.
+
+Two advisories have a residual that only exists in the explicit degraded mode `ARTEX_SANDBOX=off`, which upstream documents as loud and deliberate. In the default deployment the agent shell runs in a disposable `artex-worker` container with a read-only rootfs, no key or database mount and a per-task egress proxy, so the premises of both advisories (the agent shell sharing the panel container, PID namespace and identity) no longer hold. They are tracked as ARTEX-001 and ARTEX-005 and remain open as design items.
+
+The two fixes closed here:
+
+- `db/db.go` seeds two more built-in deny rules for the equivalent destructive-delete tools, under the `intercept_default_rules_v5` flag, so they also land on a database that already ran the v1-v4 seeds. The advisory asks for them explicitly; upstream did not implement them.
+- `server/customtool.go` gates the sandbox script path's code through `intercept.GateRenderedCommand`, the same gate the shipped script tool applies, so a script naming an unapproved target is refused before it runs.
+
+Verification of the patched tree: `go build ./...`, `go vet ./db/... ./server/...`, `gofmt -l db server`, the new regression tests (`TestFindDeletePattern`, `TestShutilRmtreePattern`, `TestSeedDefaultInterceptRulesV5AddsEquivalentDeleteRules`, `TestScriptToolWithInterpreterGatesUnapprovedTarget`) and the full `go test -p 1 ./...` suite.

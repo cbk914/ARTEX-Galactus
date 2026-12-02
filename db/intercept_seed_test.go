@@ -115,6 +115,95 @@ func TestDestructiveSystemCommandsSeparateFlags(t *testing.T) {
 	}
 }
 
+// The v5 seed adds the equivalent destructive-delete rules under its own
+// flag, so it also lands on a database that already ran the v1-v4 seeds.
+func TestSeedDefaultInterceptRulesV5AddsEquivalentDeleteRules(t *testing.T) {
+	d := openTargetDB(t)
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v5'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV5(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, wantPattern string }{
+		{"[built-in] Recursive delete via find", findDeletePattern},
+		{"[built-in] Recursive delete via shutil.rmtree", shutilRmtreePattern},
+	} {
+		var pattern, action string
+		if err := d.QueryRow(`SELECT pattern, action FROM intercept_rules WHERE name=$1`, tc.name).Scan(&pattern, &action); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if action != "deny" {
+			t.Errorf("%s: action=%q, want deny", tc.name, action)
+		}
+		if pattern != tc.wantPattern {
+			t.Errorf("%s: pattern=%q, want the seeded pattern", tc.name, pattern)
+		}
+	}
+	// The flag is set afterwards, so the seed does not run again.
+	var flag string
+	if err := d.QueryRow(`SELECT value FROM settings WHERE key='intercept_default_rules_v5'`).Scan(&flag); err != nil {
+		t.Fatal(err)
+	}
+	if flag != "done" {
+		t.Errorf("seed flag=%q, want done", flag)
+	}
+}
+
+// GHSA-2crf, second half: the advisory's remediation asks for rules for the
+// equivalent destructive tools too, because the rm rule alone does not see
+// `find ... -delete` or shutil.rmtree.
+func TestFindDeletePattern(t *testing.T) {
+	re := regexp.MustCompile(findDeletePattern)
+	hit := []string{
+		"find /tmp/testdir -delete",
+		"find . -name '*.log' -delete",
+		"find / -type f -exec rm {} \\;",
+		"find / -type f -execdir rm {} \\;",
+		"find / -exec /usr/bin/rm -rf {} \\;",
+	}
+	for _, s := range hit {
+		if !re.MatchString(s) {
+			t.Errorf("should have hit but was allowed: %s", s)
+		}
+	}
+	miss := []string{
+		"find /tmp -name '*.log'",
+		"find . -type f -print",
+		"find . -exec grep rm {} \\;",
+		"ls -la",
+	}
+	for _, s := range miss {
+		if re.MatchString(s) {
+			t.Errorf("false interception: %s", s)
+		}
+	}
+}
+
+func TestShutilRmtreePattern(t *testing.T) {
+	re := regexp.MustCompile(shutilRmtreePattern)
+	hit := []string{
+		`python3 -c "import shutil; shutil.rmtree('/tmp/testdir')"`,
+		`python3 -c "import shutil; shutil . rmtree('/tmp/testdir')"`,
+		`{"command":"python3 -c \"import shutil; shutil.rmtree('/tmp')\"}"`,
+	}
+	for _, s := range hit {
+		if !re.MatchString(s) {
+			t.Errorf("should have hit but was allowed: %s", s)
+		}
+	}
+	miss := []string{
+		`python3 -c "import shutil; shutil.copy('/a','/b')"`,
+		`python3 -c "import shutil; shutil.move('/a','/b')"`,
+		"rm -rf /",
+	}
+	for _, s := range miss {
+		if re.MatchString(s) {
+			t.Errorf("false interception: %s", s)
+		}
+	}
+}
+
 // The v4 seed rewrites the rows an install that already ran v1/v2 has, and
 // leaves a rule the operator edited alone.
 func TestSeedDefaultInterceptRulesV4RewritesOldPattern(t *testing.T) {
