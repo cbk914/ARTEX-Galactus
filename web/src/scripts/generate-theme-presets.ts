@@ -11,7 +11,7 @@
  * - During local development, run manually after adding any new theme preset:
  *     npm run generate:presets
  * - Ensure that each new CSS preset includes `label:` and `value:` comments.
- * - This generation step is currently automated using a Husky pre-push hook.
+ * - This generation step is currently automated using a Husky pre-commit hook.
  * - You may optionally integrate it directly into a build step if preferred.
  */
 
@@ -34,7 +34,16 @@ if (files.length === 0) {
   console.warn("⚠️ No preset CSS files found. Only default preset will be included.");
 }
 
-const presets = files.map((file) => {
+type Preset = {
+  label: string;
+  value: string;
+  primary: { light: string; dark: string };
+  // labelExpr, when set, is emitted instead of a plain string literal: the
+  // built-in preset's label goes through the translation layer.
+  labelExpr?: string;
+};
+
+const presets: Preset[] = files.map((file) => {
   const filePath = path.join(presetDir, file);
   const content = fs.readFileSync(filePath, "utf8");
 
@@ -88,11 +97,32 @@ const defaultPrimary = {
   dark: defaultDarkPrimaryMatch?.[1]?.trim() ?? "",
 };
 
-presets.unshift({ label: "Default", value: "default", primary: defaultPrimary });
+// The built-in preset is not a CSS file: its label is translated like the theme
+// modes above the generated block, so it is emitted as a t() call. The CSS
+// presets carry brand names that are not translated.
+presets.unshift({
+  label: "Default",
+  value: "default",
+  primary: defaultPrimary,
+  labelExpr: 't("Default")',
+});
+
+// The generated block is TypeScript, not JSON: every preset is written as
+// source so a label can be a t() call. Biome formats the result.
+const presetSource = (p: Preset): string => `  {
+    label: ${p.labelExpr ?? JSON.stringify(p.label)},
+    value: ${JSON.stringify(p.value)},
+    primary: {
+      light: ${JSON.stringify(p.primary.light)},
+      dark: ${JSON.stringify(p.primary.dark)},
+    },
+  },`;
 
 const generatedBlock = `// --- generated:themePresets:start ---
 
-export const THEME_PRESET_OPTIONS = ${JSON.stringify(presets, null, 2)} as const;
+export const THEME_PRESET_OPTIONS = [
+${presets.map(presetSource).join("\n")}
+] as const;
 
 export const THEME_PRESET_VALUES = THEME_PRESET_OPTIONS.map((p) => p.value);
 

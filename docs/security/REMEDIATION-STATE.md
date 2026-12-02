@@ -265,3 +265,16 @@ Adapted upstream test: `server/auth_jwt_test.go` builds `sessionClaims.Pwd` as a
 
 Adapted migration test: `db/campaign_network_rules_test.go` cut the "prior" migration set by file name, so the migration upstream added after this fork's own ones landed in the prior set and the loader refused to apply the missing ones (migrations are appended, never inserted). The cut is now by version, and the expected migration count and latest version are read from the embedded migration directory instead of being hardcoded, so a later migration does not break the test again. The test's intent is unchanged.
 Verification of the synced tree: `gofmt -l .` clean, `go build ./...`, `go vet ./...`, the full `go test -p 1 ./...` suite, `npm ci`, `tsc --noEmit`, `biome ci src` with 0 errors, `test:i18n` and the sixteen frontend suites.
+
+## Web pre-commit hook and the theme preset generator (2026-12-02)
+
+The `web/` pre-commit hook was inherited from upstream broken, and it stayed broken because it never ran: Git executes the hooks with the repository root as the working directory, but every command in `web/.husky/pre-commit` belongs to the `web/` package. The preset generator could not find `web/package.json` and failed with ENOENT; `git add src/lib/preferences/theme.ts` matched no path, because the pathspec was relative to the wrong directory; and `npm exec -- lint-staged` fell back to downloading lint-staged from the public registry instead of using the installed one, so a commit could also pull a package from the internet. The hook exited 127 and aborted every commit, which is why the earlier commits in this fork were made with `--no-verify`.
+
+Two divergences from upstream, both inside `web/`:
+
+- `web/.husky/pre-commit` changes to `web/` before running the package commands. The commands and their order are upstream's; only the working directory is fixed.
+- `web/src/scripts/generate-theme-presets.ts` writes the generated block as TypeScript source instead of `JSON.stringify`, so the built-in preset's label is emitted as the `t("Default")` call the translation layer needs. Without this the generator, and therefore the hook, reverted `label: t("Default")` to `label: "Default"`, silently dropping the translation the UI translation commit had introduced. The hook can only be enabled once this is fixed, so the two changes belong together.
+
+The generator's own docstring said the step was automated by a "Husky pre-push hook"; the hook in the tree is a pre-commit one, and the text now says so.
+
+Verification: the hook was run exactly as Git runs it, from the repository root, and exited 0 leaving the tree unchanged (the generator reports "No changes in theme.ts", so it is idempotent against the committed file). `npx biome ci .` reports 0 errors, `npx tsc --noEmit` passes, `npm run test:i18n` passes 8/8 and the static build succeeds. The commit carrying these changes was made without `--no-verify`, so the fixed hook ran on it.
