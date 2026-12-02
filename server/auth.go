@@ -179,7 +179,7 @@ func samePath(a, b string) bool {
 // Two changes in the same second get different versions, so a cutoff based on
 // the issued-at second cannot leave the older token valid.
 type sessionClaims struct {
-	Pwd int64 `json:"pwd"`
+	Pwd *int64 `json:"pwd"`
 	jwt.RegisteredClaims
 }
 
@@ -190,34 +190,36 @@ func signJWT(key []byte) (string, error) {
 
 // signJWTVersion issues a 7-day HS256 token bound to a password version.
 func signJWTVersion(key []byte, version int64) (string, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{
-		Pwd: version,
+		Pwd: &version,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   "ARTEX",
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(jwtTTL)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			ID:        hex.EncodeToString(nonce[:]),
 		},
 	}).SignedString(key)
 }
 
-// verifyJWT returns true when tokenStr is a valid, non-expired HS256 token.
-// version 0 means no password change is stored yet, and any valid token is
-// accepted. A later version requires the token's pwd claim to equal it.
-func verifyJWT(tokenStr string, key []byte, version int64) bool {
+// parseSessionClaims applies the same token constraints for authorization and
+// approver attribution. A missing pwd claim is distinct from version zero.
+func parseSessionClaims(tokenStr string, key []byte) (*sessionClaims, bool) {
 	claims := &sessionClaims{}
-	t, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (any, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method")
-		}
+	t, err := jwt.ParseWithClaims(tokenStr, claims, func(*jwt.Token) (any, error) {
 		return key, nil
-	})
-	if err != nil || !t.Valid {
-		return false
-	}
-	if version > 0 && claims.Pwd != version {
-		return false
-	}
-	return true
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithExpirationRequired(), jwt.WithSubject("ARTEX"))
+	return claims, err == nil && t.Valid && claims.Pwd != nil
+}
+
+// verifyJWT accepts only a current-version ARTEX session with all required claims.
+func verifyJWT(tokenStr string, key []byte, version int64) bool {
+	claims, ok := parseSessionClaims(tokenStr, key)
+	return ok && version >= 0 && *claims.Pwd == version
 }
 
 // sessionOK reports whether token is still a session for the password version
@@ -227,7 +229,14 @@ func (s *Server) sessionOK(token string) bool {
 	if s.pwdState.Load() == pwdUnreadable {
 		return false
 	}
-	return verifyJWT(token, s.jwtKey, s.pwdVersion.Load())
+	if !verifyJWT(token, s.jwtKey, s.pwdVersion.Load()) {
+		return false
+	}
+	if s.revocations != nil {
+		revoked, err := s.revocations.IsSessionRevoked(token)
+		return err == nil && !revoked
+	}
+	return !s.revocationRequired
 }
 
 func (s *Server) passwordHashKey() string {
@@ -244,8 +253,25 @@ func (s *Server) passwordVersionKey() string {
 	return authPwdVersionKey
 }
 
-// applyPasswordVersion records a version that was just committed.
+// applyPasswordVersion records a version that was just committed. Concurrent
+// rotations can finish their post-commit work out of order; an older
+// completion must not resurrect sessions from the previous password, so the
+// counter never goes back.
 func (s *Server) applyPasswordVersion(n int64) {
+	for {
+		current := s.pwdVersion.Load()
+		if n <= current || s.pwdVersion.CompareAndSwap(current, n) {
+			break
+		}
+	}
+	s.pwdState.Store(pwdReady)
+}
+
+// setPasswordVersion records a version read from the database. A read is
+// authoritative: the counter in the database is the truth, even when it is
+// lower than the value this process had cached (a repaired or reset counter
+// must not leave every session rejected).
+func (s *Server) setPasswordVersion(n int64) {
 	s.pwdVersion.Store(n)
 	s.pwdState.Store(pwdReady)
 }
@@ -253,14 +279,8 @@ func (s *Server) applyPasswordVersion(n int64) {
 // jwtSubject returns the subject of tokenStr when it is a valid, non-expired
 // HS256 token, and "" otherwise.
 func jwtSubject(tokenStr string, key []byte) string {
-	var claims jwt.RegisteredClaims
-	t, err := jwt.ParseWithClaims(tokenStr, &claims, func(t *jwt.Token) (any, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method")
-		}
-		return key, nil
-	})
-	if err != nil || !t.Valid {
+	claims, ok := parseSessionClaims(tokenStr, key)
+	if !ok {
 		return ""
 	}
 	return claims.Subject
@@ -383,6 +403,33 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"initialized": hash != ""})
 }
 
+// authLogout revokes the session token of the request. The token digest is
+// stored before the client drops its copy, so a token that was copied cannot
+// keep working. A database outage fails closed: the session stays valid only
+// while the revocation store can answer.
+func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
+	token := extractToken(r)
+	if token == "" {
+		writeErr(w, http.StatusUnauthorized, "session token required")
+		return
+	}
+	claims, valid := parseSessionClaims(token, s.jwtKey)
+	if !valid || !s.sessionOK(token) {
+		writeErr(w, http.StatusUnauthorized, "session is invalid or expired")
+		return
+	}
+	if s.revocations == nil {
+		writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+		return
+	}
+	if err := s.revocations.RevokeSession(token, claims.ExpiresAt.Time); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
 // setupTokenOut is where the setup token is printed: the stderr of the process.
 // It is a variable so that tests can capture it.
 var setupTokenOut io.Writer = os.Stderr
@@ -465,7 +512,7 @@ func (s *Server) loadPasswordVersion() {
 		s.pwdState.Store(pwdUnreadable)
 		return
 	}
-	s.applyPasswordVersion(n)
+	s.setPasswordVersion(n)
 }
 
 // checkSetupToken compares got with the active setup token in constant time.
@@ -628,14 +675,15 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	s.login(w, r, pg.GetSetting)
+	s.login(w, r, pg.GetAuthSnapshot)
 }
 
-// login is authLogin past the data-source check; getSetting is pg.GetSetting,
-// a parameter so tests can run it without PostgreSQL. Every attempt counts
-// against the caller's IP (s.loginLimit, keyed by clientIP) and a successful
-// one clears it. There is no per-account lockout and no password length check here.
-func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(string) (string, bool, error)) {
+// login is authLogin past the data-source check; getSnapshot is
+// pg.GetAuthSnapshot, a parameter so tests can run it without PostgreSQL. Every
+// attempt counts against the caller's IP (s.loginLimit, keyed by clientIP) and a
+// successful one clears it. There is no per-account lockout and no password
+// length check here.
+func (s *Server) login(w http.ResponseWriter, r *http.Request, getSnapshot func(string, string) (string, bool, int64, error)) {
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
 		secs := int((wait + time.Second - 1) / time.Second)
@@ -655,7 +703,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		writeErr(w, 401, "Incorrect username or password")
 		return
 	}
-	hash, ok, err := getSetting(s.passwordHashKey())
+	hash, ok, version, err := getSnapshot(s.passwordHashKey(), s.passwordVersionKey())
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
@@ -676,7 +724,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	tok, err := signJWTVersion(s.jwtKey, s.pwdVersion.Load())
+	s.applyPasswordVersion(version)
+	// Sign only the version read with this hash. A concurrent password rotation
+	// may invalidate this token, but cannot make old credentials current.
+	tok, err := signJWTVersion(s.jwtKey, version)
 	if err != nil {
 		writeErr(w, 500, "token generation failed")
 		return

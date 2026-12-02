@@ -2,6 +2,8 @@ package server
 
 import (
 	"archive/tar"
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,8 +24,6 @@ import (
 const (
 	archiveDirMode  = 0o700
 	archiveFileMode = 0o600
-	maxArchiveFiles = 1_000_000
-	maxArchiveBytes = int64(1 << 47) // 128 TiB safety ceiling for corrupt headers.
 )
 
 type archiveFileMove struct {
@@ -657,8 +656,79 @@ func stageTaskArchivePackageDelete(archivePath string, archiveID int64) (string,
 }
 
 func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchiveSnapshot) (originalSize, compressedSize int64, checksum string, err error) {
+	return writeTaskArchivePackageContext(context.Background(), path, payloadDir, snapshot)
+}
+
+type archiveContextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+// openArchiveSource binds the bytes read to the regular entry selected by the
+// rooted walk. A changed parent or file must not redirect packaging to another
+// inode, and a substituted link or special file must not be opened as content.
+func openArchiveSource(root *os.Root, name string, selected fs.FileInfo) (*os.File, error) {
+	entry, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !entry.Mode().IsRegular() || !os.SameFile(selected, entry) {
+		return nil, fmt.Errorf("archive source changed before open: %s", name)
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(selected, opened) || opened.Size() != selected.Size() {
+		file.Close()
+		return nil, fmt.Errorf("archive source changed at open: %s", name)
+	}
+	return file, nil
+}
+
+// copyArchiveSource verifies that a staged file still has the bytes that were
+// written to the package. An executor may retain an open descriptor after the
+// task is stopped and rewrite a file while preserving its size and mtime.
+func copyArchiveSource(ctx context.Context, output io.Writer, input *os.File, selected fs.FileInfo, name string) error {
+	first := sha256.New()
+	if _, err := io.CopyN(output, archiveContextReader{ctx: ctx, r: io.TeeReader(input, first)}, selected.Size()); err != nil {
+		return err
+	}
+	if _, err := input.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	second := sha256.New()
+	if _, err := io.CopyN(second, archiveContextReader{ctx: ctx, r: input}, selected.Size()); err != nil {
+		return err
+	}
+	final, err := input.Stat()
+	if err != nil {
+		return err
+	}
+	if final.Size() != selected.Size() || !final.ModTime().Equal(selected.ModTime()) || !bytes.Equal(first.Sum(nil), second.Sum(nil)) {
+		return fmt.Errorf("archive source changed during read: %s", name)
+	}
+	return ctx.Err()
+}
+
+func (r archiveContextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
+func writeTaskArchivePackageContext(ctx context.Context, path, payloadDir string, snapshot *pgdb.TaskArchiveSnapshot) (originalSize, compressedSize int64, checksum string, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, "", err
+	}
 	if snapshot == nil {
 		return 0, 0, "", errors.New("nil task archive snapshot")
+	}
+	budget, err := configuredArchiveBudget()
+	if err != nil {
+		return 0, 0, "", err
 	}
 	if err = os.MkdirAll(filepath.Dir(path), archiveDirMode); err != nil {
 		return 0, 0, "", err
@@ -671,7 +741,8 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 	if err != nil {
 		return 0, 0, "", err
 	}
-	encodeErr := json.NewEncoder(manifestFile).Encode(snapshot)
+	manifestLimit := &archiveLimitWriter{out: manifestFile, max: budget.manifest}
+	encodeErr := json.NewEncoder(manifestLimit).Encode(snapshot)
 	var syncErr error
 	if encodeErr == nil {
 		syncErr = manifestFile.Sync()
@@ -686,15 +757,20 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 		return 0, 0, "", err
 	}
 	committed := false
+	published := false
 	defer func() {
 		_ = file.Close()
 		if !committed {
 			_ = os.Remove(temporary)
+			if published {
+				_ = os.Remove(path)
+			}
 		}
 	}()
 	hasher := sha256.New()
 	multi := io.MultiWriter(file, hasher)
-	encoder, err := zstd.NewWriter(multi,
+	compressedLimit := &archiveLimitWriter{out: multi, max: budget.compressed}
+	encoder, err := zstd.NewWriter(compressedLimit,
 		zstd.WithEncoderLevel(zstd.EncoderLevelFromZstd(10)),
 		zstd.WithEncoderCRC(true),
 	)
@@ -702,36 +778,44 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 		return 0, 0, "", err
 	}
 	tarWriter := tar.NewWriter(encoder)
-	walkErr := filepath.WalkDir(payloadDir, func(current string, entry fs.DirEntry, walkErr error) error {
+	payloadRoot, err := os.OpenRoot(payloadDir)
+	if err != nil {
+		_ = tarWriter.Close()
+		_ = encoder.Close()
+		return 0, 0, "", err
+	}
+	defer payloadRoot.Close()
+	var entries int
+	walkErr := fs.WalkDir(payloadRoot.FS(), ".", func(relative string, entry fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if walkErr != nil {
 			return walkErr
 		}
-		relative, err := filepath.Rel(payloadDir, current)
-		if err != nil || relative == "." {
-			return err
+		if relative == "." {
+			return nil
 		}
 		info, err := entry.Info()
 		if err != nil {
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			// The archive format supports only regular files and directories end to end (the
-			// unpacker errors out on other types), so symlinks cannot be restored. Skip rather
-			// than fail the whole package: the link target is not read (lstat, never leaves the tree) and no symlink entry is written; when a link points inside the tree, the target file itself is still walked and archived separately.
-			log.Printf("[task-archive] skipping symlink (unsupported by the archive, other files unaffected): %s", current)
-			return nil
+			return fmt.Errorf("task archive contains unsupported symlink: %s", relative)
 		}
 		if !entry.IsDir() && !info.Mode().IsRegular() {
-			// A named pipe, socket or device left by a command: opening a pipe blocks until
-			// a writer appears, tar refuses a socket, and the unpacker refuses the rest.
-			log.Printf("[task-archive] skipping a file that is not regular (unsupported by the archive): %s", current)
-			return nil
+			return fmt.Errorf("task archive contains unsupported special file: %s", relative)
+		}
+		entries++
+		if entries > budget.entries || archivePathDepth(relative) > budget.depth ||
+			(info.Mode().IsRegular() && (info.Size() < 0 || info.Size() > budget.file || info.Size() > budget.expanded-originalSize)) {
+			return errArchiveBudget
 		}
 		header, err := tar.FileInfoHeader(info, "")
 		if err != nil {
 			return err
 		}
-		header.Name = filepath.ToSlash(relative)
+		header.Name = relative
 		if err := tarWriter.WriteHeader(header); err != nil {
 			return err
 		}
@@ -739,13 +823,13 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 			return nil
 		}
 		originalSize += info.Size()
-		input, err := os.Open(current)
+		input, err := openArchiveSource(payloadRoot, relative, info)
 		if err != nil {
 			return err
 		}
-		_, copyErr := io.Copy(tarWriter, input)
+		copyErr := copyArchiveSource(ctx, tarWriter, input, info, relative)
 		closeErr := input.Close()
-		return errors.Join(copyErr, closeErr)
+		return errors.Join(copyErr, closeErr, ctx.Err())
 	})
 	if walkErr != nil {
 		_ = tarWriter.Close()
@@ -757,6 +841,9 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 		return 0, 0, "", err
 	}
 	if err := encoder.Close(); err != nil {
+		return 0, 0, "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return 0, 0, "", err
 	}
 	if err := file.Sync(); err != nil {
@@ -771,10 +858,17 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 	}
 	compressedSize = stat.Size()
 	checksum = hex.EncodeToString(hasher.Sum(nil))
+	if err := ctx.Err(); err != nil {
+		return 0, 0, "", err
+	}
 	if err := os.Rename(temporary, path); err != nil {
 		return 0, 0, "", err
 	}
+	published = true
 	if err := os.Chmod(path, archiveFileMode); err != nil {
+		return 0, 0, "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return 0, 0, "", err
 	}
 	committed = true
@@ -782,15 +876,86 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 }
 
 func extractTaskArchivePackage(path, expectedSHA, destination string) error {
+	return extractTaskArchivePackageContext(context.Background(), path, expectedSHA, destination)
+}
+
+func extractTaskArchivePackageContext(ctx context.Context, path, expectedSHA, destination string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
+	return extractTaskArchiveOpenedContext(ctx, file, expectedSHA, destination)
+}
+
+// openArchiveExtractionRoot anchors the extraction directory to its existing
+// protected parent. A linked final component cannot redirect the archive into
+// a sibling or outside directory, including between Lstat and OpenRoot.
+func openArchiveExtractionRoot(destination string) (*os.Root, error) {
+	leaf := filepath.Base(destination)
+	if leaf == "." || leaf == ".." || leaf == string(filepath.Separator) {
+		return nil, errors.New("invalid archive extraction directory")
+	}
+	parent, err := os.OpenRoot(filepath.Dir(destination))
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	info, err := parent.Lstat(leaf)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := parent.Mkdir(leaf, archiveDirMode); err != nil {
+			return nil, err
+		}
+		info, err = parent.Lstat(leaf)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("archive extraction directory is not a plain directory")
+	}
+	root, err := parent.OpenRoot(leaf)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		root.Close()
+		return nil, errors.New("archive extraction directory changed during open")
+	}
+	return root, nil
+}
+
+// extractTaskArchiveOpenedContext keeps verification and extraction on the same
+// descriptor. The caller confines a stored local package before opening it.
+func extractTaskArchiveOpenedContext(ctx context.Context, file *os.File, expectedSHA, destination string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	budget, err := configuredArchiveBudget()
+	if err != nil {
+		return err
+	}
+	fileInfo, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !fileInfo.Mode().IsRegular() {
+		return errors.New("task archive package is not a regular file")
+	}
+	if fileInfo.Size() > budget.compressed {
+		return errArchiveBudget
+	}
 	if expectedSHA != "" {
 		hasher := sha256.New()
-		if _, err := io.Copy(hasher, file); err != nil {
+		if _, err := io.Copy(hasher, archiveContextReader{ctx: ctx, r: io.LimitReader(file, budget.compressed+1)}); err != nil {
 			return err
+		}
+		if current, err := file.Seek(0, io.SeekCurrent); err != nil || current > budget.compressed {
+			return errArchiveBudget
 		}
 		if hex.EncodeToString(hasher.Sum(nil)) != strings.ToLower(expectedSHA) {
 			return errors.New("task archive checksum mismatch")
@@ -799,18 +964,23 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 			return err
 		}
 	}
-	decoder, err := zstd.NewReader(file)
+	decoder, err := zstd.NewReader(archiveContextReader{ctx: ctx, r: io.LimitReader(file, budget.compressed)}, zstd.WithDecoderMaxMemory(64<<20))
 	if err != nil {
 		return err
 	}
 	defer decoder.Close()
 	tarReader := tar.NewReader(decoder)
-	if err := os.MkdirAll(destination, archiveDirMode); err != nil {
+	destinationRoot, err := openArchiveExtractionRoot(destination)
+	if err != nil {
 		return err
 	}
+	defer destinationRoot.Close()
 	var entries int
 	var total int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		header, err := tarReader.Next()
 		if errors.Is(err, io.EOF) {
 			break
@@ -819,11 +989,17 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 			return err
 		}
 		entries++
-		if entries > maxArchiveFiles || header.Size < 0 || total+header.Size > maxArchiveBytes {
+		if entries > budget.entries || header.Size < 0 || header.Size > budget.file || header.Size > budget.expanded-total {
 			return errors.New("task archive exceeds extraction safety limits")
 		}
 		total += header.Size
 		clean := filepath.Clean(filepath.FromSlash(header.Name))
+		if archivePathDepth(clean) > budget.depth {
+			return errors.New("task archive exceeds extraction safety limits")
+		}
+		if clean == "manifest.json" && header.Size > budget.manifest {
+			return errors.New("task archive exceeds extraction safety limits")
+		}
 		if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("unsafe task archive path %q", header.Name)
 		}
@@ -833,20 +1009,20 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 		}
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, archiveDirMode); err != nil {
+			if err := destinationRoot.MkdirAll(clean, archiveDirMode); err != nil {
 				return err
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			if err := os.MkdirAll(filepath.Dir(target), archiveDirMode); err != nil {
+			if err := destinationRoot.MkdirAll(filepath.Dir(clean), archiveDirMode); err != nil {
 				return err
 			}
-			output, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fs.FileMode(header.Mode)&0o777)
+			output, err := destinationRoot.OpenFile(clean, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fs.FileMode(header.Mode)&0o777)
 			if err != nil {
 				return err
 			}
-			_, copyErr := io.CopyN(output, tarReader, header.Size)
+			_, copyErr := io.CopyN(output, archiveContextReader{ctx: ctx, r: tarReader}, header.Size)
 			closeErr := output.Close()
-			if err := errors.Join(copyErr, closeErr); err != nil {
+			if err := errors.Join(copyErr, closeErr, ctx.Err()); err != nil {
 				return err
 			}
 		default:

@@ -283,6 +283,18 @@ function interceptPageQuery(page: number, size: number, filter: InterceptApprova
 }
 
 export const api = {
+  // logout revokes the session token server-side before the console drops its
+  // own copy, so a token that was captured stops working at once.
+  logout: async () => {
+    try {
+      await post<{ ok: boolean }>("/auth/logout");
+    } finally {
+      if (typeof window !== "undefined") {
+        localStorage.removeItem("artex_token");
+        document.cookie = `artex_token=; path=/; max-age=0; SameSite=Lax${window.location.protocol === "https:" ? "; Secure" : ""}`;
+      }
+    }
+  },
   // Backend application version (injected via ldflags at release, default "dev").
   // build.commit fills in the source revision for local builds, so the top bar
   // can show `dev (abc1234)` instead of a version that identifies nothing.
@@ -300,7 +312,7 @@ export const api = {
         modified?: boolean;
       };
       latest_version?: string;
-      isolation?: { mode: "isolated" | "degraded"; reason?: string };
+      isolation?: { mode: "isolated" | "degraded"; reason?: string; campaign_boundary?: string };
     }>("/health"),
 
   // ---- auth ----
@@ -1029,6 +1041,29 @@ export const api = {
     URL.revokeObjectURL(objectUrl);
     return { exported, matched, truncated, truncatedReason };
   },
+  // operatorEvidenceDownload fetches one ask-operator evidence file. The URL
+  // is checked against the route shape before it is used, so a crafted path
+  // cannot be turned into an arbitrary request.
+  operatorEvidenceDownload: async (url: string) => {
+    if (!/^\/api\/tasks\/\d+\/evidence\/ask-operator-[a-zA-Z0-9._-]+$/.test(url)) {
+      throw new Error("Invalid evidence URL");
+    }
+    const token = getToken();
+    const response = await fetch(url, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!response.ok) throw new Error(t("Download failed: {error}", { error: response.status }));
+    const blob = await response.blob();
+    const objectURL = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectURL;
+    link.download = url.slice(url.lastIndexOf("/") + 1);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectURL);
+  },
+
   trafficHosts: () => get<{ hosts: TrafficHost[] }>(`/traffic/hosts`),
   trafficDeleteHost: (host: string) => del<{ deleted: number }>(`/traffic?host=${encodeURIComponent(host)}`),
   trafficDeleteHosts: (hosts: string[]) => del<{ deleted: number }>(`/traffic/hosts`, { hosts }),

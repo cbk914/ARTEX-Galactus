@@ -50,9 +50,20 @@ type Server struct {
 	m      *Manager
 	engine *Engine
 	ctx    context.Context
+	// taskSandboxes is installed only when the campaign broker can be used by
+	// every required tool path. Until then, the shared executor remains active.
+	taskSandboxes *taskSandboxController
 
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+	// revocations is the store of revoked session token digests. It is the
+	// database in production; a nil store with revocationRequired set refuses
+	// every session instead of accepting an unrevocable one.
+	revocations interface {
+		IsSessionRevoked(string) (bool, error)
+		RevokeSession(string, time.Time) error
+	}
+	revocationRequired bool
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
@@ -71,6 +82,10 @@ type Server struct {
 
 	setupMu    sync.Mutex
 	setupToken string // one-time token POST /api/auth/init requires; empty when none is active
+	// uploadSlots bounds the multipart upload parsers of this process; the
+	// channel is created once from ARTEX_UPLOAD_CONCURRENCY.
+	uploadOnce  sync.Once
+	uploadSlots chan struct{}
 	// pwdVersion is auth.password_version, a counter. Zero means no password
 	// change is stored yet, and any valid token is accepted. pwdState is
 	// pwdUnreadable when that counter could not be read; every session is
@@ -210,7 +225,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, revocationRequired: true, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
@@ -218,6 +233,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
+	if m != nil && m.pg != nil {
+		s.revocations = m.pg
+	}
 	for _, o := range opts {
 		o(s)
 	}
@@ -815,6 +833,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/init", s.authInit)
 	mux.HandleFunc("POST /api/auth/login", s.authLogin)
 	mux.HandleFunc("POST /api/auth/change-password", s.authChangePassword)
+	mux.HandleFunc("POST /api/auth/logout", s.authLogout)
+	mux.HandleFunc("GET /api/tasks/{id}/evidence/{name}", s.taskOperatorEvidence)
 
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/ready", s.ready)
@@ -849,6 +869,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/intercept-rules/{rid}/toggle", s.taskInterceptToggleRule)
 	mux.HandleFunc("GET /api/tasks/{id}/target-pins", s.taskListTargetPins)
 	mux.HandleFunc("POST /api/tasks/{id}/target-pins/{pid}/revoke", s.taskRevokeTargetPin)
+	mux.HandleFunc("GET /api/tasks/{id}/network-decisions", s.taskNetworkDecisions)
+	mux.HandleFunc("POST /api/tasks/{id}/network-decisions", s.addTaskNetworkDecision)
+	mux.HandleFunc("POST /api/tasks/{id}/network-decisions/{rule_id}/revoke", s.revokeTaskNetworkDecision)
 	mux.HandleFunc("POST /api/tasks/control/batch", s.controlTasksBatch)
 	mux.HandleFunc("GET /api/task-archives", s.listTaskArchives)
 	mux.HandleFunc("GET /api/task-archives/{id}", s.getTaskArchive)
@@ -907,6 +930,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/assets/counts", s.assetCounts)
 	mux.HandleFunc("POST /api/assets", s.insertAssets)
 	mux.HandleFunc("DELETE /api/assets", s.deleteAssets)
+	mux.HandleFunc("DELETE /api/assets/by-host", s.deleteAssetsByHost)
 
 	// company system
 	mux.HandleFunc("GET /api/companies", s.listCompanies)

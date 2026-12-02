@@ -1,6 +1,9 @@
 package server
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +30,34 @@ const (
 	// is not "not exist" (a component the filesystem rejects) must stop the
 	// search instead of spinning.
 	maxUploadNameTries = 10000
+	// Each admitted request may spool up to maxChatUpload plus multipart overhead.
+	// Keep the process-wide parser concurrency bounded even if the operational
+	// setting is misconfigured.
+	defaultUploadConcurrency = 4
+	maxUploadConcurrency     = 16
 )
+
+// acquireUploadSlot limits all multipart upload parsers in this server process.
+// The chat-specific setting remains an alias for existing deployments.
+func (s *Server) acquireUploadSlot() bool {
+	s.uploadOnce.Do(func() {
+		limit := defaultUploadConcurrency
+		configured := strings.TrimSpace(os.Getenv("ARTEX_UPLOAD_CONCURRENCY"))
+		if configured == "" {
+			configured = strings.TrimSpace(os.Getenv("ARTEX_CHAT_UPLOAD_CONCURRENCY"))
+		}
+		if n, err := strconv.Atoi(configured); err == nil && n >= 1 && n <= maxUploadConcurrency {
+			limit = n
+		}
+		s.uploadSlots = make(chan struct{}, limit)
+	})
+	select {
+	case s.uploadSlots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
 
 // safeChatID guards the {id} path segment against traversal — task ids are numeric,
 // session ids are alnum/_/- ; anything with "/" or ".." is rejected.
@@ -40,6 +70,12 @@ type chatAttachment struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
 	Size int64  `json:"size"`
+	// URL is the API path a downloadable attachment is served from (operator
+	// evidence). Empty for a plain upload.
+	URL string `json:"url,omitempty"`
+	// SHA256 is the digest of the stored file, computed while it is written.
+	// It lets the console and the evidence trail name the exact bytes.
+	SHA256 string `json:"sha256,omitempty"`
 	// Abs is the absolute on-disk path (m.dir is already absolute). For pre-task staging
 	// (scope=staging) the frontend uses it to write the prompt into the description; task/session use composeAgentMessage, which builds the path in the backend.
 	Abs string `json:"abs,omitempty"`
@@ -77,6 +113,12 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid id")
 		return
 	}
+	if !s.acquireUploadSlot() {
+		w.Header().Set("Retry-After", "1")
+		writeErr(w, http.StatusTooManyRequests, "too many concurrent uploads; retry shortly")
+		return
+	}
+	defer func() { <-s.uploadSlots }()
 	base := filepath.Join(s.m.dir, sub, id) // the directory uploads/ goes in
 	if taskScoped {
 		t := s.m.ResolveTask(id)
@@ -135,19 +177,33 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]chatAttachment, 0, len(files))
+	saved := make([]string, 0, len(files))
+	committed := false
+	defer func() {
+		// A rejected batch leaves nothing behind: the files already stored are
+		// removed again through the same root.
+		if !committed {
+			for _, name := range saved {
+				_ = root.Remove(filepath.Join(relDir, name))
+			}
+		}
+	}()
 	for _, hdr := range files {
 		name := filepath.Base(hdr.Filename) // strip any path component
 		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-			continue
+			writeErr(w, 400, "invalid upload filename")
+			return
 		}
-		finalName, err := saveRootChatUpload(root, relDir, name, hdr)
+		finalName, digest, err := saveRootChatUpload(root, relDir, name, hdr, r.Context())
 		if err != nil {
 			writeErr(w, 500, "Save failed: "+err.Error())
 			return
 		}
+		saved = append(saved, finalName)
 		abs := filepath.Join(base, "uploads", finalName)
-		out = append(out, chatAttachment{Name: finalName, Path: "uploads/" + finalName, Size: hdr.Size, Abs: abs})
+		out = append(out, chatAttachment{Name: finalName, Path: "uploads/" + finalName, Size: hdr.Size, SHA256: digest, Abs: abs})
 	}
+	committed = true
 	writeJSON(w, 200, map[string]any{"attachments": out})
 }
 
@@ -266,30 +322,104 @@ func ensureRootRealDir(root *os.Root, relDir string, perm os.FileMode) error {
 // saveRootChatUpload chooses a free filename inside root/relDir via root.Lstat
 // and writes the uploaded stream via root.OpenFile(..., O_WRONLY|O_CREATE|O_EXCL, 0644),
 // preventing symlink traversal or overwrites even if the worker owns the workspace.
-func saveRootChatUpload(root *os.Root, relDir, name string, hdr *multipart.FileHeader) (string, error) {
-	relPath, finalName, err := uniqueRootUploadPath(root, relDir, name)
-	if err != nil {
-		return "", err
+func saveRootChatUpload(root *os.Root, relDir, name string, hdr *multipart.FileHeader, ctx context.Context) (string, string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", err
 	}
+	out, finalName, err := createUniqueRootFile(root, relDir, name)
+	if err != nil {
+		return "", "", err
+	}
+	relPath := filepath.Join(relDir, finalName)
 	src, err := hdr.Open()
 	if err != nil {
-		return "", err
-	}
-	defer src.Close()
-	out, err := root.OpenFile(relPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return "", err
-	}
-	if _, err := io.Copy(out, src); err != nil {
 		_ = out.Close()
 		_ = root.Remove(relPath)
-		return "", err
+		return "", "", err
+	}
+	defer src.Close()
+	digest := sha256.New()
+	// The declared size is enforced while streaming: a body that carries more
+	// bytes than it announced is refused instead of being silently truncated.
+	if err := copyUploadBounded(ctx, io.MultiWriter(out, digest), src, hdr.Size, maxChatUpload); err != nil {
+		_ = out.Close()
+		_ = root.Remove(relPath)
+		return "", "", err
 	}
 	if err := out.Close(); err != nil {
 		_ = root.Remove(relPath)
-		return "", err
+		return "", "", err
 	}
-	return finalName, nil
+	return finalName, hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+// createUniqueChatFile opens a new file inside dir under a name that is not
+// taken yet. The name is reserved with O_EXCL, so two concurrent uploads
+// cannot pick the same one.
+func createUniqueChatFile(dir *os.Root, name string) (*os.File, string, error) {
+	return createUniqueRootFile(dir, ".", name)
+}
+
+// createUniqueRootFile is createUniqueChatFile for a file inside relDir.
+func createUniqueRootFile(root *os.Root, relDir, name string) (*os.File, string, error) {
+	if name == "" || name == "." || name == ".." || filepath.Base(name) != name || strings.ContainsAny(name, `/\`) {
+		return nil, "", fmt.Errorf("invalid upload name")
+	}
+	open := func(candidate string) (*os.File, error) {
+		return root.OpenFile(filepath.Join(relDir, candidate), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	}
+	if f, err := open(name); err == nil {
+		return f, name, nil
+	} else if !errors.Is(err, os.ErrExist) {
+		return nil, "", err
+	}
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	for i := 1; i <= maxUploadNameTries; i++ {
+		candidate := fmt.Sprintf("%s-%d%s", stem, i, ext)
+		if f, err := open(candidate); err == nil {
+			return f, candidate, nil
+		} else if !errors.Is(err, os.ErrExist) {
+			return nil, "", err
+		}
+	}
+	return nil, "", fmt.Errorf("no free name for upload %q", name)
+}
+
+// saveUpload writes an uploaded file to the resolved destination, bounded by
+// the workspace upload limit and published through the staged replace.
+func saveUpload(ctx context.Context, hdr *multipart.FileHeader, dest confinedPath) error {
+	if hdr.Size < 0 || hdr.Size > maxWorkspaceUpload {
+		return fmt.Errorf("upload exceeds size limit")
+	}
+	src, err := hdr.Open()
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	return replaceWorkspaceResolved(ctx, dest, func(out io.Writer) error {
+		return copyUploadBounded(ctx, out, src, hdr.Size, maxWorkspaceUpload)
+	})
+}
+
+// saveChatUpload stores one upload inside dir and returns the stored name.
+// An incomplete or cancelled copy is removed through the same directory
+// descriptor.
+func saveChatUpload(dir *os.Root, hdr *multipart.FileHeader, name string, ctx context.Context) (string, error) {
+	savedName, _, err := saveChatUploadWithDigest(dir, hdr, name, ctx)
+	return savedName, err
+}
+
+// saveChatUploadWithDigest stores one upload inside root itself (its own
+// directory) and returns the stored name and the SHA-256 of the bytes written.
+func saveChatUploadWithDigest(root *os.Root, hdr *multipart.FileHeader, name string, ctx context.Context) (string, string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+	if hdr.Size < 0 || hdr.Size > maxChatUpload {
+		return "", "", fmt.Errorf("upload exceeds size limit")
+	}
+	return saveRootChatUpload(root, ".", name, hdr, ctx)
 }
 
 func uniqueRootUploadPath(root *os.Root, relDir, name string) (relPath, finalName string, err error) {

@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -25,7 +27,10 @@ const (
 	maxWorkspaceUpload = 512 << 20 // 512 MiB per upload request
 )
 
-var errWorkspaceTargetIsDir = errors.New("target is a directory")
+var (
+	errWorkspaceTargetIsDir      = errors.New("target is a directory")
+	errWorkspaceTargetNotRegular = errors.New("target is not a regular file")
+)
 
 // wsBeforeWriteHook is an optional test hook invoked after wsResolveConfined
 // succeeds and immediately before the root-anchored write executes, allowing
@@ -114,6 +119,11 @@ func wsWriteInRoot(realRoot, rel string, content []byte) error {
 		if fi.IsDir() {
 			return errWorkspaceTargetIsDir
 		}
+		// Opening a FIFO for writing blocks until a reader appears, so a
+		// non-regular target is refused before the open.
+		if !fi.Mode().IsRegular() {
+			return errWorkspaceTargetNotRegular
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -151,6 +161,10 @@ func saveRootUpload(root *os.Root, rel string, hdr *multipart.FileHeader) error 
 		if fi.IsDir() {
 			return errWorkspaceTargetIsDir
 		}
+		// Opening a FIFO for writing blocks until a reader appears.
+		if !fi.Mode().IsRegular() {
+			return errWorkspaceTargetNotRegular
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -179,17 +193,53 @@ func (s *Server) wsResolveConfined(rel string) (confinedPath, bool) {
 	if err != nil {
 		return confinedPath{}, false
 	}
+	// Both the lexical entry and the resolved target must be inside an allowed
+	// namespace, so an in-root symlink cannot alias a platform-private tree.
+	if !workspacePathAllowed(cp.realRoot, cp.entryPath) || !workspacePathAllowed(cp.realRoot, cp.realPath) {
+		return confinedPath{}, false
+	}
 	if workspacePathDenied(cp.realRoot, cp.realPath) {
 		return confinedPath{}, false
 	}
 	return cp, true
 }
 
+// workspaceAllowedRoots are the top-level namespaces the broker-mediated
+// workspace helpers may open. The data root itself is only a navigation point;
+// callers separately restrict mutations there. Both the lexical entry and the
+// resolved target must pass this check, so an in-root symlink cannot alias a
+// platform-private directory.
+var workspaceAllowedRoots = map[string]bool{
+	"tasks": true, "sessions": true, "drafts": true, "workspace": true,
+}
+
+// workspaceRootAllowed reports whether name is one of the allowed top-level
+// namespaces.
+func workspaceRootAllowed(name string) bool {
+	if runtime.GOOS == "windows" {
+		name = strings.ToLower(strings.TrimRight(name, ". "))
+	}
+	return workspaceAllowedRoots[name]
+}
+
+// workspacePathAllowed checks a path against the explicit top-level namespaces.
+func workspacePathAllowed(realRoot, path string) bool {
+	rel, err := filepath.Rel(realRoot, path)
+	if err != nil || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	first := strings.Split(rel, string(filepath.Separator))[0]
+	return workspaceRootAllowed(first)
+}
+
 // workspaceDeniedPrefixes are platform-internal subtrees under the data dir
 // that the workspace file manager must not expose. traffic/_ca holds the
 // capture proxy CA private key; traffic/_index holds the SQLite exchange index;
 // traffic/_blobs holds the captured bodies the index refers to by hash.
-var workspaceDeniedPrefixes = []string{"traffic/_ca", "traffic/_index", "traffic/_blobs", "archives"}
+var workspaceDeniedPrefixes = []string{"traffic/_ca", "traffic/_index", "traffic/_blobs", "archives", "operator-evidence"}
 
 // workspacePathDenied reports whether realPath lands in a platform-internal
 // subtree. It compares the canonicalized path relative to the real root, so a
@@ -334,6 +384,11 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 	for _, e := range ents {
 		info, err := e.Info()
 		if err != nil {
+			continue
+		}
+		// The data root exposes the allowed namespaces only; the platform trees
+		// beside them are not browsable.
+		if rel == "." && !workspaceRootAllowed(e.Name()) {
 			continue
 		}
 		out = append(out, wsEntry{
@@ -481,6 +536,10 @@ func (s *Server) wsWrite(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "target is a directory")
 			return
 		}
+		if errors.Is(err, errWorkspaceTargetNotRegular) {
+			writeErr(w, 400, "target is not a regular file")
+			return
+		}
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
@@ -526,6 +585,13 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if cp.realPath == cp.realRoot {
 		writeErr(w, 400, "cannot delete the workspace root directory")
+		return
+	}
+	// A namespace root (tasks, sessions, drafts, workspace) is a top-level
+	// entry, not a file the console may remove: deleting it would take the
+	// whole namespace with it.
+	if filepath.Dir(cp.entryPath) == cp.realRoot {
+		writeErr(w, 400, "cannot delete a workspace namespace root")
 		return
 	}
 	// entryPath is what RemoveAll removes: a symlink is removed as a link, a
@@ -640,6 +706,12 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
+	// The data root is a navigation point, not an upload destination: files
+	// belong to one of the allowed namespaces.
+	if dir.realPath == dir.realRoot {
+		writeErr(w, 400, "invalid path")
+		return
+	}
 	dirRootRel, err := wsConfinedRel(dir)
 	if err != nil {
 		writeErr(w, 400, "invalid path")
@@ -660,34 +732,59 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "target directory does not exist")
 		return
 	}
+	if !s.acquireUploadSlot() {
+		w.Header().Set("Retry-After", "1")
+		writeErr(w, http.StatusTooManyRequests, "too many concurrent uploads; retry shortly")
+		return
+	}
+	defer func() { <-s.uploadSlots }()
 	r.Body = http.MaxBytesReader(w, r.Body, maxWorkspaceUpload)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		writeErr(w, 400, "failed to parse upload or size limit exceeded: "+err.Error())
 		return
 	}
+	defer r.MultipartForm.RemoveAll()
 	files := r.MultipartForm.File["file"]
 	if len(files) == 0 {
 		writeErr(w, 400, "missing upload file (form field file)")
 		return
 	}
 	dirRel := s.wsRel(dir.realPath)
-	saved := 0
-	for _, hdr := range files {
-		name := filepath.Base(hdr.Filename) // strip any path component
-		if name == "" || name == "." || name == ".." {
-			continue
-		}
+	resolveDestination := func(name string) (string, bool) {
 		destRel := name
 		if dirRel != "" {
 			destRel = dirRel + "/" + name
 		}
 		dest, okd := s.wsResolveConfined(destRel)
 		if !okd || dest.realPath == dest.realRoot {
-			writeErr(w, 400, "invalid path")
-			return
+			return "", false
 		}
 		rel, err := wsConfinedRel(dest)
 		if err != nil || rel == "." {
+			return "", false
+		}
+		return rel, true
+	}
+	// The whole batch is checked before the first file is written: an invalid
+	// name anywhere in the batch refuses the request without replacing an
+	// existing file.
+	names := make([]string, len(files))
+	for i, hdr := range files {
+		name := uploadBaseName(hdr.Filename)
+		if name == "" || name == "." || name == ".." {
+			writeErr(w, 400, "invalid upload filename")
+			return
+		}
+		if _, okd := resolveDestination(name); !okd {
+			writeErr(w, 400, "invalid path")
+			return
+		}
+		names[i] = name
+	}
+	saved := 0
+	for i, hdr := range files {
+		rel, okd := resolveDestination(names[i])
+		if !okd {
 			writeErr(w, 400, "invalid path")
 			return
 		}
@@ -701,6 +798,13 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 		saved++
 	}
 	writeJSON(w, 200, map[string]any{"uploaded": saved})
+}
+
+// uploadBaseName reduces a client-supplied filename to its basename. Both
+// separators are stripped, so a browser path (C:\fakepath\file.txt) cannot
+// name a directory.
+func uploadBaseName(filename string) string {
+	return path.Base(strings.ReplaceAll(filename, "\\", "/"))
 }
 
 // refuseUploadSymlink rejects a destination that is already a symlink. os.Create

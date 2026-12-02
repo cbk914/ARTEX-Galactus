@@ -4,14 +4,47 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
 	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/klauspost/compress/zstd"
 )
+
+func TestTaskArchivePackageRejectsOverflowSizeBeforeCopy(t *testing.T) {
+	var compressed bytes.Buffer
+	encoder, err := zstd.NewWriter(&compressed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(encoder)
+	if err := tw.WriteHeader(&tar.Header{Name: "small.txt", Mode: 0o600, Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: "huge.txt", Mode: 0o600, Size: math.MaxInt64}); err != nil {
+		t.Fatal(err)
+	}
+	// The incomplete body is intentional: extraction must reject the declared
+	// size before attempting to copy it or consuming the rest of the stream.
+	_ = tw.Close()
+	if err := encoder.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "oversized.tar.zst")
+	if err := os.WriteFile(path, compressed.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractTaskArchivePackage(path, "", t.TempDir()); err == nil || !strings.Contains(err.Error(), "extraction safety limits") {
+		t.Fatalf("oversized header error = %v, want extraction safety limits", err)
+	}
+}
 
 func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
 	dataDir := t.TempDir()
@@ -114,7 +147,7 @@ func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
 	}
 }
 
-func TestTaskArchivePackageSkipsSymlink(t *testing.T) {
+func TestTaskArchivePackageRejectsSymlink(t *testing.T) {
 	dataDir := t.TempDir()
 	payload := filepath.Join(dataDir, "payload")
 	if err := os.MkdirAll(payload, archiveDirMode); err != nil {
@@ -124,26 +157,23 @@ func TestTaskArchivePackageSkipsSymlink(t *testing.T) {
 	if err := os.WriteFile(regular, []byte("keep me"), archiveFileMode); err != nil {
 		t.Fatal(err)
 	}
-	// A symlink appearing in the working directory should be skipped instead of failing the whole archive.
 	if err := os.Symlink(regular, filepath.Join(payload, "link.txt")); err != nil {
 		t.Skipf("symlink unsupported on this platform: %v", err)
 	}
 
 	archivePath := filepath.Join(dataDir, "archive.tar.zst")
 	snapshot := &pgdb.TaskArchiveSnapshot{FormatVersion: pgdb.TaskArchiveFormatVersion, TaskID: 42}
-	_, _, checksum, err := writeTaskArchivePackage(archivePath, payload, snapshot)
-	if err != nil {
-		t.Fatalf("archive should skip symlink, not fail: %v", err)
+	_, _, _, err := writeTaskArchivePackage(archivePath, payload, snapshot)
+	if err == nil || !strings.Contains(err.Error(), "unsupported symlink") {
+		t.Fatalf("archive error = %v, want unsupported symlink", err)
 	}
-	extracted := filepath.Join(dataDir, "restore")
-	if err := extractTaskArchivePackage(archivePath, checksum, extracted); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{archivePath, archivePath + ".partial"} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("rejected archive left %s: %v", path, err)
+		}
 	}
-	if got, err := os.ReadFile(filepath.Join(extracted, "keep.txt")); err != nil || string(got) != "keep me" {
-		t.Fatalf("regular file not archived: got=%q err=%v", got, err)
-	}
-	if _, err := os.Lstat(filepath.Join(extracted, "link.txt")); !os.IsNotExist(err) {
-		t.Fatalf("symlink should have been skipped, but link.txt exists: %v", err)
+	if got, err := os.ReadFile(regular); err != nil || string(got) != "keep me" {
+		t.Fatalf("source changed: %q, %v", got, err)
 	}
 }
 
@@ -272,5 +302,95 @@ func TestTaskArchivePackageRejectsTraversal(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(root), "escape.txt")); !os.IsNotExist(err) {
 		t.Fatalf("traversal wrote outside destination: %v", err)
+	}
+}
+
+func TestTaskArchiveExtractCannotFollowDestinationSymlink(t *testing.T) {
+	var compressed bytes.Buffer
+	encoder, err := zstd.NewWriter(&compressed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(encoder)
+	content := []byte("synthetic archive content")
+	if err := tw.WriteHeader(&tar.Header{Name: "linked/new.txt", Mode: 0o600, Size: int64(len(content))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := encoder.Close(); err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	path := filepath.Join(base, "fixture.tar.zst")
+	if err := os.WriteFile(path, compressed.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(base, "restore")
+	outside := filepath.Join(base, "outside")
+	for _, dir := range []string{destination, outside} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(destination, "linked")); err != nil {
+		t.Skipf("symlink fixture unavailable: %v", err)
+	}
+	if err := extractTaskArchivePackage(path, "", destination); err == nil {
+		t.Fatal("archive followed a destination symlink")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "new.txt")); !os.IsNotExist(err) {
+		t.Fatalf("archive wrote outside restore root: %v", err)
+	}
+}
+
+func TestTaskArchiveExtractRejectsLinkedDestinationRoot(t *testing.T) {
+	var compressed bytes.Buffer
+	encoder, err := zstd.NewWriter(&compressed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(encoder)
+	content := []byte("synthetic archive content")
+	if err := tw.WriteHeader(&tar.Header{Name: "new.txt", Mode: 0o600, Size: int64(len(content))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := encoder.Close(); err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	archive := filepath.Join(base, "fixture.tar.zst")
+	if err := os.WriteFile(archive, compressed.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside")
+	if err := os.Mkdir(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "sentinel.txt"), []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(base, "restore")
+	if err := os.Symlink(outside, destination); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	if err := extractTaskArchivePackage(archive, "", destination); err == nil {
+		t.Fatal("archive accepted a linked extraction root")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "new.txt")); !os.IsNotExist(err) {
+		t.Fatalf("archive wrote through linked extraction root: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(outside, "sentinel.txt")); err != nil || string(got) != "original" {
+		t.Fatalf("outside sentinel changed: %q, %v", got, err)
 	}
 }

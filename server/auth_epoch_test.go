@@ -111,6 +111,20 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 	if !s.sessionOK(logged.Token) {
 		t.Fatal("replacement token was rejected")
 	}
+	// The session is a bearer token, not an ambient cookie: a foreign page
+	// that the browser attaches the cookie to cannot authenticate here, so it
+	// cannot change the password.
+	foreign := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(`{"old_password":"correct-horse-2","new_password":"attacker-chosen-3"}`))
+	foreign.AddCookie(&http.Cookie{Name: "artex_token", Value: logged.Token})
+	foreign.Header.Set("Origin", "https://evil.example")
+	w = httptest.NewRecorder()
+	s.authChangePassword(w, foreign)
+	if w.Code != 401 {
+		t.Fatalf("foreign cookie password change: status=%d want 401 body=%s", w.Code, w.Body.String())
+	}
+	if !s.sessionOK(logged.Token) {
+		t.Fatal("foreign cookie request revoked the session")
+	}
 
 	reached := false
 	s.requireAuth(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -139,8 +153,16 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	s.authLogin(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-2"}`)))
+	if w.Code != 503 {
+		t.Fatalf("login with corrupt password version: status=%d want 503 body=%s", w.Code, w.Body.String())
+	}
+	if _, err := m.pg.Exec(`UPDATE settings SET value=$1 WHERE key=$2`, fmt.Sprint(before), s.authVersionKey); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	s.authLogin(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-2"}`)))
 	if w.Code != 200 {
-		t.Fatalf("old password after a failed save: status=%d body=%s", w.Code, w.Body.String())
+		t.Fatalf("old password after repairing the failed-save fixture: status=%d body=%s", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
 	s.authLogin(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-3"}`)))

@@ -1,10 +1,12 @@
 <div align="center">
 
-<img src="web/public/logo.svg" width="84" alt="ARTEX logo" />
+<img src="web/public/logo.svg" width="84" alt="ARTEX-Galactus logo" />
 
-# ARTEX
+# ARTEX-Galactus
 
 **Autonomous penetration testing that keeps its receipts.**
+
+This is [the ARTEX-Galactus fork](https://github.com/cbk914/ARTEX-Galactus) of [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX). The security remediation described in [the remediation plan](docs/security/REMEDIATION-PLAN.md) is in progress; the name does not imply that the listed findings have been fixed. Existing `ARTEX_*` settings, service names and Go import paths remain in place for compatibility.
 
 
 Self-hosted multi-agent offensive security. A planner explores, workers run real tools,
@@ -306,7 +308,11 @@ worker remains confined to the intent it claimed.
 - **Coverage ledger and force-directed coverage graph**: in-scope assets are highlighted as tested
   or untested, with linked intents, facts and findings per node.
 - **Company-scoped asset graph**: shared across tasks, deduplicated by the program, with
-  domain → subdomain → service → endpoint containment.
+  domain → subdomain → service → endpoint containment. Agent calls that change
+  a company's asset scope require operator approval; if the approval rule is
+  unavailable, the change is denied. Runtime agent additions to task goals or
+  operation constraints also require approval. Initial decomposition of the
+  operator-submitted task text retains its existing automatic flow.
 - **ScopeSentry sync**: pull asset data from a
   [ScopeSentry](https://github.com/Autumn-27/ScopeSentry) instance by project or task, merged by
   company scope into the asset graph for agents to explore.
@@ -712,6 +718,33 @@ budget is exhausted.
 Chat, goal decomposition, and side questions are stored on the same task and are not counted.
 The per-worker average is not restored (usage rows have no run boundary), so the estimate starts
 from the defaults until a worker finishes in this process.
+
+**Upload admission**: `ARTEX_UPLOAD_CONCURRENCY` allows 1-16 active multipart chat and workspace
+uploads combined per server process (default 4). The older `ARTEX_CHAT_UPLOAD_CONCURRENCY`
+remains a fallback when the new setting is absent. A request over the limit receives HTTP 429 with
+`Retry-After: 1` before its multipart body is parsed; the client can retry. Both routes
+retain their existing 512 MiB upload ceilings. This setting does not cap total
+campaign storage or other upload endpoints.
+
+**Task archive budgets**: Packaging and restoration default to 8 GiB compressed,
+16 GiB expanded, 4 GiB per file, 32 MiB for the task manifest, 256 MiB for
+the traffic manifest, 100,000 entries and 64 path components. Set `ARTEX_ARCHIVE_MAX_COMPRESSED_MIB`,
+`ARTEX_ARCHIVE_MAX_EXPANDED_MIB`, `ARTEX_ARCHIVE_MAX_FILE_MIB`,
+`ARTEX_ARCHIVE_MAX_MANIFEST_MIB`, `ARTEX_ARCHIVE_MAX_TRAFFIC_MIB`, `ARTEX_ARCHIVE_MAX_ENTRIES` and
+`ARTEX_ARCHIVE_MAX_DEPTH` to adjust them. Fixed ceilings are 32 GiB, 64 GiB,
+32 GiB, 128 MiB, 4 GiB, 250,000 and 128 respectively; invalid settings fail the
+archive operation. The file limit must not exceed the expanded limit, and the
+manifest limits must not exceed the file limit. An older package that exceeds
+the defaults remains stored; review its size and raise the relevant setting
+within the fixed ceiling before retrying restoration. Packages above a fixed
+ceiling need a separate reviewed migration; they are not deleted automatically.
+Each claimed archive, restore or delete job has a 240-minute deadline by default.
+`ARTEX_ARCHIVE_JOB_TIMEOUT_MINUTES` accepts 1-1440 minutes; an invalid value
+fails the job. The deadline covers cancellable package, traffic, remote-storage
+and database transaction stages. It does not interrupt every filesystem move
+or JSON decode immediately. Restored traffic blobs are read beneath the
+extracted archive root with the configured per-file limit and SHA-256 checks;
+existing blob files are verified before reuse.
 
 **Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` frontend/API, `-proxy` traffic
 recording proxy).

@@ -56,20 +56,20 @@ func TestWorkspaceReadRootConfined(t *testing.T) {
 	base := t.TempDir()
 	workDir := filepath.Join(base, "work")
 	outsideDir := filepath.Join(base, "outside")
-	mustWriteFile(t, filepath.Join(workDir, "sub", "plain.txt"), "PLAIN_READ")
+	mustWriteFile(t, filepath.Join(workDir, "workspace", "sub", "plain.txt"), "PLAIN_READ")
 	mustWriteFile(t, filepath.Join(outsideDir, "secret.txt"), "TOP_SECRET")
 	s := newTestWorkspaceServer(workDir)
 
 	t.Run("normal_file_reads", func(t *testing.T) {
-		rr := wsDo(t, http.MethodGet, "/api/workspace/read?path="+url.QueryEscape("sub/plain.txt"), s.wsRead)
+		rr := wsDo(t, http.MethodGet, "/api/workspace/read?path="+url.QueryEscape("workspace/sub/plain.txt"), s.wsRead)
 		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "PLAIN_READ") {
 			t.Fatalf("wsRead normal file = %d (%s), want 200 with PLAIN_READ", rr.Code, rr.Body.String())
 		}
 	})
 
 	t.Run("preplanted_outside_symlink_refused", func(t *testing.T) {
-		mustSymlink(t, outsideDir, filepath.Join(workDir, "escape"))
-		rr := wsDo(t, http.MethodGet, "/api/workspace/read?path="+url.QueryEscape("escape/secret.txt"), s.wsRead)
+		mustSymlink(t, outsideDir, filepath.Join(workDir, "workspace", "escape"))
+		rr := wsDo(t, http.MethodGet, "/api/workspace/read?path="+url.QueryEscape("workspace/escape/secret.txt"), s.wsRead)
 		if rr.Code != http.StatusBadRequest {
 			t.Fatalf("wsRead pre-planted escaping symlink = %d (%s), want 400", rr.Code, rr.Body.String())
 		}
@@ -79,10 +79,10 @@ func TestWorkspaceReadRootConfined(t *testing.T) {
 	})
 
 	t.Run("parent_swapped_to_outside_symlink_refused", func(t *testing.T) {
-		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), outsideDir)
+		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "workspace", "sub"), outsideDir)
 		t.Cleanup(func() { wsBeforeIOHook = nil })
 
-		rr := wsDo(t, http.MethodGet, "/api/workspace/read?path="+url.QueryEscape("sub/secret.txt"), s.wsRead)
+		rr := wsDo(t, http.MethodGet, "/api/workspace/read?path="+url.QueryEscape("workspace/sub/secret.txt"), s.wsRead)
 		if strings.Contains(rr.Body.String(), "TOP_SECRET") {
 			t.Fatal("wsRead leaked outside content across a symlink swap")
 		}
@@ -97,37 +97,41 @@ func TestWorkspaceListRootConfined(t *testing.T) {
 	base := t.TempDir()
 	workDir := filepath.Join(base, "work")
 	outsideDir := filepath.Join(base, "outside")
-	mustWriteFile(t, filepath.Join(workDir, "sub", "plain.txt"), "PLAIN_LIST")
+	mustWriteFile(t, filepath.Join(workDir, "workspace", "sub", "plain.txt"), "PLAIN_LIST")
 	mustWriteFile(t, filepath.Join(outsideDir, "outside-only.txt"), "TOP_SECRET")
 	s := newTestWorkspaceServer(workDir)
 
 	t.Run("normal_directory_lists", func(t *testing.T) {
-		rr := wsDo(t, http.MethodGet, "/api/workspace/list?path="+url.QueryEscape("sub"), s.wsList)
+		rr := wsDo(t, http.MethodGet, "/api/workspace/list?path="+url.QueryEscape("workspace/sub"), s.wsList)
 		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "plain.txt") {
 			t.Fatalf("wsList normal dir = %d (%s), want 200 with plain.txt", rr.Code, rr.Body.String())
 		}
 	})
 
 	t.Run("root_lists", func(t *testing.T) {
+		// The data root lists the allowed namespaces only.
 		rr := wsDo(t, http.MethodGet, "/api/workspace/list?path=", s.wsList)
-		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "sub") {
-			t.Fatalf("wsList root = %d (%s), want 200 with sub", rr.Code, rr.Body.String())
+		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "workspace") {
+			t.Fatalf("wsList root = %d (%s), want 200 with the workspace namespace", rr.Code, rr.Body.String())
+		}
+		if strings.Contains(rr.Body.String(), "sub") {
+			t.Fatalf("wsList root exposed a path outside the allowed namespaces: %s", rr.Body.String())
 		}
 	})
 
 	t.Run("preplanted_outside_symlink_refused", func(t *testing.T) {
-		mustSymlink(t, outsideDir, filepath.Join(workDir, "escape"))
-		rr := wsDo(t, http.MethodGet, "/api/workspace/list?path="+url.QueryEscape("escape"), s.wsList)
+		mustSymlink(t, outsideDir, filepath.Join(workDir, "workspace", "escape"))
+		rr := wsDo(t, http.MethodGet, "/api/workspace/list?path="+url.QueryEscape("workspace/escape"), s.wsList)
 		if rr.Code != http.StatusBadRequest {
 			t.Fatalf("wsList pre-planted escaping symlink = %d (%s), want 400", rr.Code, rr.Body.String())
 		}
 	})
 
 	t.Run("parent_swapped_to_outside_symlink_refused", func(t *testing.T) {
-		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), outsideDir)
+		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "workspace", "sub"), outsideDir)
 		t.Cleanup(func() { wsBeforeIOHook = nil })
 
-		rr := wsDo(t, http.MethodGet, "/api/workspace/list?path="+url.QueryEscape("sub"), s.wsList)
+		rr := wsDo(t, http.MethodGet, "/api/workspace/list?path="+url.QueryEscape("workspace/sub"), s.wsList)
 		if strings.Contains(rr.Body.String(), "outside-only.txt") {
 			t.Fatal("wsList leaked outside directory entries across a symlink swap")
 		}
@@ -143,12 +147,12 @@ func TestWorkspaceDownloadRootConfined(t *testing.T) {
 	base := t.TempDir()
 	workDir := filepath.Join(base, "work")
 	outsideDir := filepath.Join(base, "outside")
-	mustWriteFile(t, filepath.Join(workDir, "sub", "plain.txt"), "PLAIN_DOWNLOAD")
+	mustWriteFile(t, filepath.Join(workDir, "workspace", "sub", "plain.txt"), "PLAIN_DOWNLOAD")
 	mustWriteFile(t, filepath.Join(outsideDir, "secret.txt"), "TOP_SECRET")
 	s := newTestWorkspaceServer(workDir)
 
 	t.Run("normal_file_downloads", func(t *testing.T) {
-		rr := wsDo(t, http.MethodGet, "/api/workspace/download?path="+url.QueryEscape("sub/plain.txt"), s.wsDownload)
+		rr := wsDo(t, http.MethodGet, "/api/workspace/download?path="+url.QueryEscape("workspace/sub/plain.txt"), s.wsDownload)
 		if rr.Code != http.StatusOK || rr.Body.String() != "PLAIN_DOWNLOAD" {
 			t.Fatalf("wsDownload normal file = %d (%q), want 200 PLAIN_DOWNLOAD", rr.Code, rr.Body.String())
 		}
@@ -158,8 +162,8 @@ func TestWorkspaceDownloadRootConfined(t *testing.T) {
 	})
 
 	t.Run("preplanted_outside_symlink_refused", func(t *testing.T) {
-		mustSymlink(t, outsideDir, filepath.Join(workDir, "escape"))
-		rr := wsDo(t, http.MethodGet, "/api/workspace/download?path="+url.QueryEscape("escape/secret.txt"), s.wsDownload)
+		mustSymlink(t, outsideDir, filepath.Join(workDir, "workspace", "escape"))
+		rr := wsDo(t, http.MethodGet, "/api/workspace/download?path="+url.QueryEscape("workspace/escape/secret.txt"), s.wsDownload)
 		if rr.Code != http.StatusBadRequest {
 			t.Fatalf("wsDownload pre-planted escaping symlink = %d (%s), want 400", rr.Code, rr.Body.String())
 		}
@@ -169,10 +173,10 @@ func TestWorkspaceDownloadRootConfined(t *testing.T) {
 	})
 
 	t.Run("parent_swapped_to_outside_symlink_refused", func(t *testing.T) {
-		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), outsideDir)
+		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "workspace", "sub"), outsideDir)
 		t.Cleanup(func() { wsBeforeIOHook = nil })
 
-		rr := wsDo(t, http.MethodGet, "/api/workspace/download?path="+url.QueryEscape("sub/secret.txt"), s.wsDownload)
+		rr := wsDo(t, http.MethodGet, "/api/workspace/download?path="+url.QueryEscape("workspace/sub/secret.txt"), s.wsDownload)
 		if strings.Contains(rr.Body.String(), "TOP_SECRET") {
 			t.Fatal("wsDownload leaked outside content across a symlink swap")
 		}
@@ -189,24 +193,24 @@ func TestWorkspaceDeleteRootConfined(t *testing.T) {
 	base := t.TempDir()
 	workDir := filepath.Join(base, "work")
 	outsideDir := filepath.Join(base, "outside")
-	mustWriteFile(t, filepath.Join(workDir, "sub", "inner", "inside.txt"), "INSIDE")
+	mustWriteFile(t, filepath.Join(workDir, "workspace", "sub", "inner", "inside.txt"), "INSIDE")
 	mustWriteFile(t, filepath.Join(outsideDir, "inner", "victim.txt"), "KEEP_OUTSIDE")
 	s := newTestWorkspaceServer(workDir)
 
 	t.Run("normal_directory_deletes", func(t *testing.T) {
-		mustWriteFile(t, filepath.Join(workDir, "normaldir", "file.txt"), "X")
-		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("normaldir"), s.wsDelete)
+		mustWriteFile(t, filepath.Join(workDir, "workspace", "normaldir", "file.txt"), "X")
+		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("workspace/normaldir"), s.wsDelete)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("wsDelete normal dir = %d (%s), want 200", rr.Code, rr.Body.String())
 		}
-		if _, err := os.Lstat(filepath.Join(workDir, "normaldir")); !os.IsNotExist(err) {
+		if _, err := os.Lstat(filepath.Join(workDir, "workspace", "normaldir")); !os.IsNotExist(err) {
 			t.Fatalf("wsDelete left the directory behind: %v", err)
 		}
 	})
 
 	t.Run("preplanted_outside_symlink_refused", func(t *testing.T) {
-		mustSymlink(t, outsideDir, filepath.Join(workDir, "escape"))
-		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("escape"), s.wsDelete)
+		mustSymlink(t, outsideDir, filepath.Join(workDir, "workspace", "escape"))
+		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("workspace/escape"), s.wsDelete)
 		if rr.Code != http.StatusBadRequest {
 			t.Fatalf("wsDelete pre-planted escaping symlink = %d (%s), want 400", rr.Code, rr.Body.String())
 		}
@@ -216,10 +220,10 @@ func TestWorkspaceDeleteRootConfined(t *testing.T) {
 	})
 
 	t.Run("parent_swapped_to_outside_symlink_refused", func(t *testing.T) {
-		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), outsideDir)
+		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "workspace", "sub"), outsideDir)
 		t.Cleanup(func() { wsBeforeIOHook = nil })
 
-		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("sub/inner"), s.wsDelete)
+		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("workspace/sub/inner"), s.wsDelete)
 		if _, err := os.Stat(filepath.Join(outsideDir, "inner", "victim.txt")); err != nil {
 			t.Fatalf("wsDelete deleted outside data across a symlink swap: %v", err)
 		}
@@ -241,7 +245,7 @@ func TestWorkspaceDeniedPrefixSwapRefused(t *testing.T) {
 		workDir = t.TempDir()
 		caDir = filepath.Join(workDir, "traffic", "_ca")
 		archivesDir = filepath.Join(workDir, "archives")
-		mustWriteFile(t, filepath.Join(workDir, "sub", "inner", "file.txt"), "SUB")
+		mustWriteFile(t, filepath.Join(workDir, "workspace", "sub", "inner", "file.txt"), "SUB")
 		mustWriteFile(t, filepath.Join(caDir, "secret.txt"), "CA_SECRET")
 		mustWriteFile(t, filepath.Join(caDir, "inner", "ca-victim.txt"), "CA_KEEP")
 		mustWriteFile(t, filepath.Join(archivesDir, "inner", "archive-victim.txt"), "ARCHIVE_KEEP")
@@ -250,10 +254,10 @@ func TestWorkspaceDeniedPrefixSwapRefused(t *testing.T) {
 
 	t.Run("list_parent_swapped_to_denied_prefix_refused", func(t *testing.T) {
 		workDir, _, _, s := newFixture(t)
-		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), filepath.Join("traffic", "_ca"))
+		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "workspace", "sub"), filepath.Join("..", "traffic", "_ca"))
 		t.Cleanup(func() { wsBeforeIOHook = nil })
 
-		rr := wsDo(t, http.MethodGet, "/api/workspace/list?path="+url.QueryEscape("sub"), s.wsList)
+		rr := wsDo(t, http.MethodGet, "/api/workspace/list?path="+url.QueryEscape("workspace/sub"), s.wsList)
 		if rr.Code == http.StatusOK {
 			t.Fatalf("wsList listed a denied subtree across a symlink swap: %d (%s)", rr.Code, rr.Body.String())
 		}
@@ -264,10 +268,10 @@ func TestWorkspaceDeniedPrefixSwapRefused(t *testing.T) {
 
 	t.Run("read_parent_swapped_to_denied_prefix_refused", func(t *testing.T) {
 		workDir, _, _, s := newFixture(t)
-		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), filepath.Join("traffic", "_ca"))
+		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "workspace", "sub"), filepath.Join("..", "traffic", "_ca"))
 		t.Cleanup(func() { wsBeforeIOHook = nil })
 
-		rr := wsDo(t, http.MethodGet, "/api/workspace/read?path="+url.QueryEscape("sub/secret.txt"), s.wsRead)
+		rr := wsDo(t, http.MethodGet, "/api/workspace/read?path="+url.QueryEscape("workspace/sub/secret.txt"), s.wsRead)
 		if strings.Contains(rr.Body.String(), "CA_SECRET") {
 			t.Fatal("wsRead leaked traffic/_ca content across a symlink swap")
 		}
@@ -278,10 +282,10 @@ func TestWorkspaceDeniedPrefixSwapRefused(t *testing.T) {
 
 	t.Run("download_parent_swapped_to_denied_prefix_refused", func(t *testing.T) {
 		workDir, _, _, s := newFixture(t)
-		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), filepath.Join("traffic", "_ca"))
+		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "workspace", "sub"), filepath.Join("..", "traffic", "_ca"))
 		t.Cleanup(func() { wsBeforeIOHook = nil })
 
-		rr := wsDo(t, http.MethodGet, "/api/workspace/download?path="+url.QueryEscape("sub/secret.txt"), s.wsDownload)
+		rr := wsDo(t, http.MethodGet, "/api/workspace/download?path="+url.QueryEscape("workspace/sub/secret.txt"), s.wsDownload)
 		if strings.Contains(rr.Body.String(), "CA_SECRET") {
 			t.Fatal("wsDownload leaked traffic/_ca content across a symlink swap")
 		}
@@ -292,10 +296,10 @@ func TestWorkspaceDeniedPrefixSwapRefused(t *testing.T) {
 
 	t.Run("delete_parent_swapped_to_traffic_ca_refused", func(t *testing.T) {
 		workDir, caDir, _, s := newFixture(t)
-		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), filepath.Join("traffic", "_ca"))
+		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "workspace", "sub"), filepath.Join("..", "traffic", "_ca"))
 		t.Cleanup(func() { wsBeforeIOHook = nil })
 
-		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("sub/inner"), s.wsDelete)
+		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("workspace/sub/inner"), s.wsDelete)
 		if rr.Code == http.StatusOK {
 			t.Fatalf("wsDelete removed a denied subtree across a symlink swap: %d (%s)", rr.Code, rr.Body.String())
 		}
@@ -306,10 +310,10 @@ func TestWorkspaceDeniedPrefixSwapRefused(t *testing.T) {
 
 	t.Run("delete_parent_swapped_to_archives_refused", func(t *testing.T) {
 		workDir, _, archivesDir, s := newFixture(t)
-		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), "archives")
+		wsBeforeIOHook = swapDirToSymlink(t, filepath.Join(workDir, "workspace", "sub"), filepath.Join("..", "archives"))
 		t.Cleanup(func() { wsBeforeIOHook = nil })
 
-		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("sub/inner"), s.wsDelete)
+		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("workspace/sub/inner"), s.wsDelete)
 		if rr.Code == http.StatusOK {
 			t.Fatalf("wsDelete removed the archives subtree across a symlink swap: %d (%s)", rr.Code, rr.Body.String())
 		}

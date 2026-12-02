@@ -46,9 +46,17 @@ const (
 	IsolationDegraded = "degraded"
 )
 
+// CampaignBoundaryShared is the campaign boundary the server reports while every
+// campaign still shares the executor identity and HOME with the others. It is not
+// a claim of isolation: it names the limitation so the console can show it.
+const CampaignBoundaryShared = "shared"
+
 // IsolationStatus is the agent isolation the server runs with.
 type IsolationStatus struct {
 	Mode string `json:"mode"`
+	// CampaignBoundary names the campaign isolation boundary the server runs with.
+	// "shared" means every campaign still shares the executor identity and HOME.
+	CampaignBoundary string `json:"campaign_boundary,omitempty"`
 	// Reason is the self-test failure of a degraded start.
 	Reason string `json:"reason,omitempty"`
 }
@@ -76,17 +84,17 @@ type IsolationTargets struct {
 // is explicitly set.
 func EnforceIsolation(goos string, p ExecPrivilege, selfTest error, allowUnisolated bool) (IsolationStatus, error) {
 	if selfTest == nil {
-		log.Printf("[isolation] self-test passed: agent processes and file tools run as the executor and cannot reach the server's secrets")
+		log.Printf("[isolation] self-test passed: agent processes and file tools run as the executor and cannot reach the server's secrets; campaigns still share the executor identity and HOME")
 		if allowUnisolated {
 			log.Printf("[isolation] %s=1 / -%s is set and not needed: the self-test passed", AllowUnisolatedEnv, DevNoIsolationFlag)
 		}
-		return IsolationStatus{Mode: IsolationIsolated}, nil
+		return IsolationStatus{Mode: IsolationIsolated, CampaignBoundary: CampaignBoundaryShared}, nil
 	}
 	if !allowUnisolated {
 		return IsolationStatus{}, fmt.Errorf("agent isolation self-test failed: %v. Startup is fail-closed: fix the isolation error above, or set %s=1 (or pass -%s) for explicit development-only opt-out", selfTest, AllowUnisolatedEnv, DevNoIsolationFlag)
 	}
 	logDegradedBanner(selfTest, isolationRequired(goos, p))
-	return IsolationStatus{Mode: IsolationDegraded, Reason: selfTest.Error()}, nil
+	return IsolationStatus{Mode: IsolationDegraded, CampaignBoundary: CampaignBoundaryShared, Reason: selfTest.Error()}, nil
 }
 
 // isolationRequired reports whether the host can isolate agents, so that a failed

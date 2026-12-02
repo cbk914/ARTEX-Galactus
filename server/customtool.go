@@ -28,6 +28,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/sandboxbroker"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -517,6 +518,12 @@ func ensureSchema(raw json.RawMessage) map[string]any {
 
 // ---------- command: render the command → reuse the Bash low-level run ----------
 
+// pureConversationRun reports whether the call belongs to a chat session
+// rather than to a task run. A conversation has no campaign sandbox to run in.
+func pureConversationRun(info agent.RunInfo) bool {
+	return info.SessionID != "" && info.TaskID == 0 && info.ExplorationID == 0
+}
+
 func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
 	var spec commandExec
 	_ = json.Unmarshal(execRaw, &spec)
@@ -531,6 +538,40 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 	}
 	if err := intercept.CheckStatefulTool(ctx, key, nil, cmd, ""); err != nil {
 		return actool.Errorf(err.Error()), nil
+	}
+	// When the campaign broker owns this task, the command runs inside the
+	// task's own sandbox instead of the shared executor.
+	runInfo := agent.RunInfoFrom(ctx)
+	if s.taskSandboxes != nil && !pureConversationRun(runInfo) {
+		if spec.TimeoutMs < 0 || spec.TimeoutMs > 30000 {
+			return actool.Errorf("task sandbox command timeout must be between 1 and 30000 ms"), nil
+		}
+		timeout := 30 * time.Second
+		if spec.TimeoutMs > 0 {
+			timeout = time.Duration(spec.TimeoutMs) * time.Millisecond
+		}
+		runCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		output, err := s.taskSandboxes.Run(runCtx, runInfo, cmd)
+		if err != nil {
+			var exit *sandboxbroker.CommandExitError
+			if errors.As(err, &exit) {
+				if strings.TrimSpace(output) == "" {
+					output = "(no output)"
+				}
+				captured, captureErr := agent.CaptureSandboxOutput(ctx, s.taskSandboxes, runInfo, output, tc)
+				if captureErr != nil {
+					return actool.Errorf("task sandbox output storage failed: " + captureErr.Error()), nil
+				}
+				return actool.Errorf(fmt.Sprintf("%s\n\n[exit code %d]", captured, exit.Code)), nil
+			}
+			return actool.Errorf("task sandbox command failed: " + err.Error()), nil
+		}
+		captured, captureErr := agent.CaptureSandboxOutput(ctx, s.taskSandboxes, runInfo, output, tc)
+		if captureErr != nil {
+			return actool.Errorf("task sandbox output storage failed: " + captureErr.Error()), nil
+		}
+		return actool.Text(captured), nil
 	}
 	// Reuse the low-level run Bash also uses (via the Bash CoreTool.Call): it
 	// automatically inherits the safety floor/timeout/proxy env/output overflow. The tool is a peer of Bash sharing that low level, not routed through the Bash tool for the model to call.
@@ -630,6 +671,66 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	return actool.Text(actool.Capture(tc, body)), nil
 }
 
+// runScriptToolWithInterpreter runs a script tool with an explicit interpreter.
+// With a campaign broker the script runs inside the task's own sandbox; without
+// one it runs in the panel process, as the script tool does.
+func (s *Server) runScriptToolWithInterpreter(ctx context.Context, key string, spec scriptExec, params map[string]any, tc *actool.ToolContext, interp string) (actool.Result, error) {
+	runInfo := agent.RunInfoFrom(ctx)
+	if s.taskSandboxes != nil && !pureConversationRun(runInfo) {
+		if spec.TimeoutMs < 0 || spec.TimeoutMs > 30000 {
+			return actool.Errorf("task sandbox script timeout must be between 1 and 30000 ms"), nil
+		}
+		timeout := 30 * time.Second
+		if spec.TimeoutMs > 0 {
+			timeout = time.Duration(spec.TimeoutMs) * time.Millisecond
+		}
+		body, err := execPythonSandbox(ctx, s.taskSandboxes, runInfo, interp, spec.Code, params, timeout)
+		if err != nil {
+			var exit *sandboxbroker.CommandExitError
+			if errors.As(err, &exit) {
+				captured, captureErr := agent.CaptureSandboxOutput(ctx, s.taskSandboxes, runInfo, body, tc)
+				if captureErr != nil {
+					return actool.Errorf("task sandbox output storage failed: " + captureErr.Error()), nil
+				}
+				return actool.Text(captured + fmt.Sprintf("\n[exit code %d]", exit.Code)), nil
+			}
+			return actool.Errorf("task sandbox script failed: " + err.Error()), nil
+		}
+		captured, captureErr := agent.CaptureSandboxOutput(ctx, s.taskSandboxes, runInfo, body, tc)
+		if captureErr != nil {
+			return actool.Errorf("task sandbox output storage failed: " + captureErr.Error()), nil
+		}
+		return actool.Text(captured), nil
+	}
+	if strings.TrimSpace(spec.Code) == "" {
+		return actool.Errorf("script code is empty"), nil
+	}
+	if strings.TrimSpace(interp) == "" {
+		interp = s.pythonInterpreter()
+	}
+	if interp == "" {
+		return actool.Errorf("no python interpreter configured or detected (set it in system settings)"), nil
+	}
+	workDir := s.m.dir
+	var sessionEnv []string
+	if tc != nil {
+		if tc.WorkingDir != "" {
+			workDir = tc.WorkingDir
+		}
+		sessionEnv = tc.Env
+	}
+	rawParams, _ := json.Marshal(params)
+	if err := intercept.CheckStatefulTool(ctx, key, rawParams, spec.Code, ""); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	body, err := execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv)
+	if err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	intercept.RecordStatefulReadOnly(ctx, key, rawParams, spec.Code, "")
+	return actool.Text(actool.Capture(tc, body)), nil
+}
+
 // execPython writes the code to a temp .py under workDir/.tools, runs it via interp
 // with the params JSON on stdin + scalar params mirrored to TOOL_<NAME> env, and
 // returns combined stdout+stderr (with a timeout/exit note). Standalone + testable.
@@ -663,7 +764,17 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	c := exec.CommandContext(runCtx, interp, tmp)
+	if priv.Enabled && !execPrivilegeSupported() {
+		return "", errors.New("agent process isolation is not supported on this platform")
+	}
+	// The custom tool runs through the drop shim, like the MCP stdio command:
+	// the shim sets no_new_privs before it drops the identity, so a later
+	// setuid binary cannot raise the privileges again.
+	command, args, err := execDropCommand(priv, interp, []string{tmp})
+	if err != nil {
+		return "", err
+	}
+	c := exec.CommandContext(runCtx, command, args...)
 	c.Dir = workDir
 	// The allowlist as the executor (execenv_unix.go), then the session proxy env.
 	c.Env = append(agentProcessEnv(priv), sessionEnv...)
@@ -672,7 +783,9 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 			c.Env = append(c.Env, "TOOL_"+strings.ToUpper(k)+"="+sv)
 		}
 	}
-	applyExecCredential(c, priv) // after c.Env: it sets the executor's HOME there
+	// The drop shim sets no_new_privs before changing identity. Keep only the
+	// explicitly supplied custom-tool variables beyond its base allowlist.
+	c.Env = withExecKeepList(priv, c.Env)
 	pj, _ := json.Marshal(params)
 	c.Stdin = bytes.NewReader(pj) // parameter JSON goes via stdin
 	out, err := c.CombinedOutput()

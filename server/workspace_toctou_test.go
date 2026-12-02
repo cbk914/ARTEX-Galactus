@@ -16,7 +16,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 				return
 			}
 			swapped = true
-			subPath := filepath.Join(workDir, subName)
+			subPath := filepath.Join(workDir, "workspace", subName)
 			if err := os.RemoveAll(subPath); err != nil {
 				t.Errorf("remove %s: %v", subPath, err)
 				return
@@ -31,7 +31,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		base := t.TempDir()
 		workDir := filepath.Join(base, "work")
 		outsideDir := filepath.Join(base, "outside")
-		if err := os.MkdirAll(filepath.Join(workDir, "sub"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(workDir, "workspace", "sub"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.MkdirAll(outsideDir, 0o755); err != nil {
@@ -56,7 +56,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		base := t.TempDir()
 		workDir := filepath.Join(base, "work")
 		outsideDir := filepath.Join(base, "outside")
-		if err := os.MkdirAll(filepath.Join(workDir, "sub"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(workDir, "workspace", "sub"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.MkdirAll(outsideDir, 0o755); err != nil {
@@ -81,7 +81,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		base := t.TempDir()
 		workDir := filepath.Join(base, "work")
 		outsideDir := filepath.Join(base, "outside")
-		if err := os.MkdirAll(filepath.Join(workDir, "sub"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(workDir, "workspace", "sub"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.MkdirAll(outsideDir, 0o755); err != nil {
@@ -105,7 +105,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		base := t.TempDir()
 		workDir := filepath.Join(base, "work")
 		caDir := filepath.Join(workDir, "traffic", "_ca")
-		if err := os.MkdirAll(filepath.Join(workDir, "sub"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(workDir, "workspace", "sub"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.MkdirAll(caDir, 0o755); err != nil {
@@ -130,7 +130,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		base := t.TempDir()
 		workDir := filepath.Join(base, "work")
 		caDir := filepath.Join(workDir, "traffic", "_ca")
-		if err := os.MkdirAll(filepath.Join(workDir, "sub"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(workDir, "workspace", "sub"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.MkdirAll(caDir, 0o755); err != nil {
@@ -165,7 +165,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		if rr.Code != http.StatusOK {
 			t.Fatalf("normal wsWrite failed: %d (%s)", rr.Code, rr.Body.String())
 		}
-		if got, err := os.ReadFile(filepath.Join(workDir, "a", "b", "hello.txt")); err != nil || string(got) != "HELLO" {
+		if got, err := os.ReadFile(filepath.Join(workDir, "workspace", "a", "b", "hello.txt")); err != nil || string(got) != "HELLO" {
 			t.Fatalf("wsWrite file = %q (err=%v), want HELLO", got, err)
 		}
 
@@ -173,7 +173,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		if rr.Code != http.StatusOK {
 			t.Fatalf("normal wsUpload failed: %d (%s)", rr.Code, rr.Body.String())
 		}
-		if got, err := os.ReadFile(filepath.Join(workDir, "a", "b", "up.txt")); err != nil || string(got) != "UPLOADED" {
+		if got, err := os.ReadFile(filepath.Join(workDir, "workspace", "a", "b", "up.txt")); err != nil || string(got) != "UPLOADED" {
 			t.Fatalf("wsUpload file = %q (err=%v), want UPLOADED", got, err)
 		}
 	})

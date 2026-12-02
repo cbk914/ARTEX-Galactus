@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -32,14 +33,17 @@ func callWorkspaceHandler(t *testing.T, h func() *httptest.ResponseRecorder) *ht
 // reject the non-regular entry before opening it.
 func TestWorkspaceReadDownloadRejectFIFO(t *testing.T) {
 	workDir := t.TempDir()
-	if err := syscall.Mkfifo(filepath.Join(workDir, "pipe"), 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(workDir, "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(workDir, "workspace", "pipe"), 0o600); err != nil {
 		t.Fatalf("mkfifo: %v", err)
 	}
 	s := newTestWorkspaceServer(workDir)
 
 	t.Run("read_fifo_errors_fast", func(t *testing.T) {
 		rr := callWorkspaceHandler(t, func() *httptest.ResponseRecorder {
-			return wsDo(t, http.MethodGet, "/api/workspace/read?path="+url.QueryEscape("pipe"), s.wsRead)
+			return wsDo(t, http.MethodGet, "/api/workspace/read?path="+url.QueryEscape("workspace/pipe"), s.wsRead)
 		})
 		if rr.Code == http.StatusOK {
 			t.Fatalf("wsRead served a FIFO: %d (%s)", rr.Code, rr.Body.String())
@@ -48,7 +52,7 @@ func TestWorkspaceReadDownloadRejectFIFO(t *testing.T) {
 
 	t.Run("download_fifo_errors_fast", func(t *testing.T) {
 		rr := callWorkspaceHandler(t, func() *httptest.ResponseRecorder {
-			return wsDo(t, http.MethodGet, "/api/workspace/download?path="+url.QueryEscape("pipe"), s.wsDownload)
+			return wsDo(t, http.MethodGet, "/api/workspace/download?path="+url.QueryEscape("workspace/pipe"), s.wsDownload)
 		})
 		if rr.Code == http.StatusOK {
 			t.Fatalf("wsDownload served a FIFO: %d (%s)", rr.Code, rr.Body.String())
