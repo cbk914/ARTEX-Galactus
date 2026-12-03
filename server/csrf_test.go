@@ -53,9 +53,9 @@ func TestCookieStateChangeNeedsSameOrigin(t *testing.T) {
 		{"cookie, matching Origin", "POST", map[string]string{"Cookie": tok, "Origin": "http://example.com"}, 204},
 		{"cookie, matching Origin with the default port written out", "POST", map[string]string{"Cookie": tok, "Origin": "http://EXAMPLE.com:80"}, 204},
 		{"cookie, Sec-Fetch-Site same-origin, no Origin", "POST", map[string]string{"Cookie": tok, "Sec-Fetch-Site": "same-origin"}, 204},
-		// A proxy that terminates TLS or rewrites Host changes what Origin is
-		// compared with; the browser's own same-origin statement still passes.
-		{"cookie, Origin differs, Sec-Fetch-Site same-origin", "POST", map[string]string{"Cookie": tok, "Origin": "https://console.example.org", "Sec-Fetch-Site": "same-origin"}, 204},
+		// A contradictory foreign Origin must defeat even a same-origin Fetch
+		// Metadata assertion.
+		{"cookie, Origin differs, Sec-Fetch-Site same-origin", "POST", map[string]string{"Cookie": tok, "Origin": "https://console.example.org", "Sec-Fetch-Site": "same-origin"}, 403},
 		{"cookie, foreign Origin", "POST", map[string]string{"Cookie": tok, "Origin": "https://evil.example"}, 403},
 		{"cookie, foreign Origin, Sec-Fetch-Site cross-site", "POST", map[string]string{"Cookie": tok, "Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}, 403},
 		{"cookie, same site on another port", "POST", map[string]string{"Cookie": tok, "Origin": "http://example.com:3000", "Sec-Fetch-Site": "same-site"}, 403},
@@ -87,6 +87,15 @@ func TestCookieStateChangeNeedsSameOrigin(t *testing.T) {
 		if rec.Code != tc.want || reached != (tc.want == 204) {
 			t.Errorf("%s: status=%d handler reached=%v, want %d", tc.name, rec.Code, reached, tc.want)
 		}
+	}
+
+	// The script-written legacy cookie is never a session credential.
+	legacy := csrfRequest("POST", "/api/mcp", "", map[string]string{"Origin": "http://example.com"})
+	legacy.AddCookie(&http.Cookie{Name: legacyBrowserCookie, Value: tok})
+	legacyRec := httptest.NewRecorder()
+	h.ServeHTTP(legacyRec, legacy)
+	if legacyRec.Code != 401 {
+		t.Errorf("legacy cookie only: status=%d, want 401", legacyRec.Code)
 	}
 
 	// A long-lived session in a URL is not an accepted credential.

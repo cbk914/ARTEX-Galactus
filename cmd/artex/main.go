@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -15,12 +16,16 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/sandboxbroker"
 	"github.com/Autumn-27/artex/server"
 )
@@ -59,6 +64,10 @@ func logConfigSnapshot(s configSnapshot) {
 // version is the build version, injected at release time via
 // -ldflags "-X main.version=<tag>". Defaults to "dev" for local builds.
 var version = "dev"
+
+// revision is the full source commit, injected via
+// -ldflags "-X main.revision=<sha>". Empty when the build had no git context.
+var revision = ""
 
 const banner = `
     _    ____ _____ _______  __
@@ -113,15 +122,28 @@ func run() int {
 		// A negative uid turns the drop off; 0 (root) is refused.
 		execUID = flag.Int("exec-uid", server.DefaultExecUID, "uid that agent processes run as (Bash, shell, custom tools, MCP stdio); -1 turns the drop off")
 		execGID = flag.Int("exec-gid", server.DefaultExecGID, "gid that agent processes run as")
-		// Development escape of the isolation self-test, off by default.
-		devNoIsolation = flag.Bool(server.DevNoIsolationFlag, false, "DEVELOPMENT ONLY: on Linux as root, start even when the agent isolation self-test fails; agent processes and file tools may then read the server's keys, config and database credentials")
+		// Opt-in shared Chromium for live view and operator take-over in the web UI.
+		// Disabled by default so each agent run keeps its own private headless browser.
+		sharedBrowser            = flag.Bool("shared-browser", envBool("ARTEX_SHARED_BROWSER", false), "opt-in: run a shared browser with live view and operator take-over in the web UI; default false gives each agent run a private headless browser (env ARTEX_SHARED_BROWSER)")
+		sharedBrowserLockTimeout = flag.Duration("shared-browser-lock-timeout", envDuration("ARTEX_SHARED_BROWSER_LOCK_TIMEOUT", server.DefaultSharedBrowserLockTimeout), "how long an idle operator take-over or ask_operator hold keeps the shared browser before automatically expiring (env ARTEX_SHARED_BROWSER_LOCK_TIMEOUT)")
+		// Development escape of the isolation self-test, off by default (prefer ARTEX_ALLOW_UNISOLATED=1).
+		devNoIsolation = flag.Bool(server.DevNoIsolationFlag, false, "DEVELOPMENT ONLY: start even when the agent isolation self-test fails (legacy alias for ARTEX_ALLOW_UNISOLATED=1); agent processes and file tools may then read the server's keys, config and database credentials")
 		brokerSocket   = flag.String("sandbox-broker-socket", "", "EXPERIMENTAL: root-controlled Unix socket for staged task sandboxing; unsupported host routes fail closed")
+		// Offline/atomic secret rotation helper invoked by scripts/rotate-secrets.sh.
+		rotateSecrets       = flag.Bool("rotate-secrets", false, "re-encrypt database secrets from -rotate-old-secret-file to -rotate-new-secret-file, invalidate active JWT sessions, and exit")
+		rotateOldSecretFile = flag.String("rotate-old-secret-file", "", "path to current secret.key (used with -rotate-secrets)")
+		rotateNewSecretFile = flag.String("rotate-new-secret-file", "", "path to staged new secret.key (used with -rotate-secrets)")
 	)
 	flag.Parse()
 
-	// hand the build version to the server package so GET /api/health can report it
-	// to the frontend top bar.
+	if *rotateSecrets {
+		return runRotateSecrets(*rotateOldSecretFile, *rotateNewSecretFile)
+	}
+
+	// hand the build version and source revision to the server package so
+	// GET /api/health can report them to the frontend top bar.
 	server.BuildVersion = version
+	server.BuildCommit = revision
 
 	printBanner(*addr)
 
@@ -198,13 +220,20 @@ func run() int {
 		slog.Error("[config] install bash shim failed", "err", err)
 		return 1
 	}
+	// Tighten an existing key directory before running the isolation self-test:
+	// a host bind mount (typically 0755) masks the image's 0700.
+	keyLockErr := errors.Join(server.LockDownKeyDir(keyDir), server.LockDownCAKey(*dataDir))
 	// Before the stores open and any agent runs: check that the isolation above holds
-	// (server/isolation.go). On Linux as root a failure stops the start unless the
-	// escape is set; elsewhere the server starts degraded and says so.
+	// (server/isolation.go). Startup is fail-closed unless ARTEX_ALLOW_UNISOLATED=1
+	// (or -dev-insecure-no-isolation) is explicitly set.
 	selfTest := server.IsolationSelfTest(priv, server.IsolationTargets{
 		DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn,
 	})
-	isolation, err := server.EnforceIsolation(runtime.GOOS, priv, selfTest, *devNoIsolation)
+	if keyLockErr != nil {
+		selfTest = errors.Join(keyLockErr, selfTest)
+	}
+	allowUnisolated := server.AllowUnisolatedFromEnv() || *devNoIsolation
+	isolation, err := server.EnforceIsolation(runtime.GOOS, priv, selfTest, allowUnisolated)
 	if err != nil {
 		slog.Error("[config] enforce isolation failed", "err", err)
 		return 1
@@ -238,15 +267,54 @@ func run() int {
 	}
 	defer mgr.Close()
 
+	// Emit prominent startup warnings if egress enforcement is off or active tasks run without target_gate.
+	ungatedActive := 0
+	if tasks, err := mgr.PG().ListTasks(); err == nil {
+		for _, t := range tasks {
+			if t.Status != "completed" && t.Status != "failed" && t.Status != "stopped" && !t.TargetGate {
+				ungatedActive++
+			}
+		}
+	}
+	server.LogSecurityStartupWarnings(server.SecurityPostureCheck{
+		EgressMode:         os.Getenv("EGRESS_MODE"),
+		UngatedActiveTasks: ungatedActive,
+	})
+
+	sandboxCfg, err := sandbox.PanelConfigFromEnv()
+	if err != nil {
+		slog.Error("[sandbox] invalid configuration", "err", err)
+		return 1
+	}
+	if brokerClient != nil && sandboxCfg.Mode == sandbox.ModeRequired {
+		slog.Error("[sandbox] task broker and required runner are mutually exclusive")
+		return 1
+	}
+	var sandboxClient server.SandboxClient
+	if sandboxCfg.Mode == sandbox.ModeRequired {
+		sandboxClient = sandbox.NewClient(sandboxCfg.RunnerURL, sandboxCfg.RunnerToken)
+		hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
+		h, herr := sandboxClient.Health(hctx)
+		hcancel()
+		if herr != nil || !h.OK || !h.Docker {
+			slog.Warn("[sandbox] ARTEX_SANDBOX=required: runner is currently unavailable; tasks will be refused until artex-runner is healthy", "runner_url", sandboxCfg.RunnerURL, "err", herr)
+		} else {
+			slog.Info("[sandbox] ARTEX_SANDBOX=required: connected to artex-runner", "runner_url", sandboxCfg.RunnerURL, "workers", h.Workers, "version", h.Version)
+		}
+	} else {
+		server.LogSandboxOffBanner()
+	}
+
+	serverOpts := []server.Option{server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode)}
 	var srv *server.Server
 	if brokerClient != nil {
-		srv, err = server.NewWithTaskSandboxBroker(ctx, mgr, skillDir, *dataDir, keyDir, brokerClient, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation))
+		srv, err = server.NewWithTaskSandboxBroker(ctx, mgr, skillDir, *dataDir, keyDir, brokerClient, serverOpts...)
 		if err != nil {
 			slog.Error("[sandbox] controller setup failed", "err", err)
 			return 1
 		}
 	} else {
-		srv = server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation))
+		srv = server.New(ctx, mgr, skillDir, *dataDir, keyDir, serverOpts...)
 	}
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
@@ -307,4 +375,80 @@ func shutdownContext(signalCtx context.Context) (context.Context, context.Cancel
 		}
 	}()
 	return ctx, shutdown
+}
+
+// envBool reads a boolean environment variable, or def when it is unset or not a
+// boolean.
+func envBool(name string, def bool) bool {
+	v, err := strconv.ParseBool(strings.TrimSpace(os.Getenv(name)))
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+// runRotateSecrets atomically re-encrypts database secrets from oldPath to
+// newPath and increments auth.password_version to invalidate active sessions.
+func runRotateSecrets(oldPath, newPath string) int {
+	if strings.TrimSpace(oldPath) == "" || strings.TrimSpace(newPath) == "" {
+		slog.Error("[rotate-secrets] both -rotate-old-secret-file and -rotate-new-secret-file are required")
+		return 2
+	}
+	oldRaw, err := os.ReadFile(oldPath)
+	if err != nil {
+		slog.Error("[rotate-secrets] read old secret key failed", "path", oldPath, "err", err)
+		return 1
+	}
+	newRaw, err := os.ReadFile(newPath)
+	if err != nil {
+		slog.Error("[rotate-secrets] read new secret key failed", "path", newPath, "err", err)
+		return 1
+	}
+	oldKey, err := db.ParseSecretKey(string(oldRaw))
+	if err != nil {
+		slog.Error("[rotate-secrets] invalid old secret key", "err", err)
+		return 1
+	}
+	newKey, err := db.ParseSecretKey(string(newRaw))
+	if err != nil {
+		slog.Error("[rotate-secrets] invalid new secret key", "err", err)
+		return 1
+	}
+	dsn, _, err := config.PostgresDSN()
+	if err != nil {
+		slog.Error("[rotate-secrets] database DSN unavailable", "err", err)
+		return 1
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		slog.Error("[rotate-secrets] open database failed", "err", err)
+		return 1
+	}
+	defer pg.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	rotated, pwdVer, err := pg.RotateSecretKey(ctx, oldKey, newKey, true)
+	if err != nil {
+		slog.Error("[rotate-secrets] database secret rotation failed", "err", err)
+		return 1
+	}
+	slog.Info("[rotate-secrets] completed", "rotated_values", rotated, "auth_password_version", pwdVer)
+	return 0
+}
+
+// envDuration reads a Go duration environment variable (or integer seconds),
+// returning def when unset or invalid.
+func envDuration(name string, def time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return def
+	}
+	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+		return d
+	}
+	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	return def
 }

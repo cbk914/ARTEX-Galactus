@@ -42,7 +42,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
     }
     let cancelled = false;
     void migrateLegacySession()
-      .catch(() => {})
+      .catch(() => undefined)
       .then(() => api.authSession())
       .then(({ authenticated }) => {
         if (cancelled) return;

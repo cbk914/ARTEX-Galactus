@@ -236,3 +236,91 @@ Use the Dockerfile-pinned Go 1.26.11 container when Docker recovers; until then,
 2026-11-28 ARTEX-003 full-store upload preflight: a synthetic Linux regression with 256 retained private files showed that the handler read the multipart body and returned 400 before checking the exhausted quota. The private task route now takes the existing cross-process admission lock for a short usage check before parsing, returning 413 without reading the body when the retained file or byte ceiling is already full. It releases the lock while the body arrives and repeats the quota check under the lock before publication, preserving concurrent-admission safety. Focused private-upload race tests and server vet passed offline in a disposable Kali WSL copy. Upload/delete coordination, parser spooling when the store has remaining quota, crash cleanup and operational acceptance remain open; ARTEX-003/010 remain partial.
 
 2026-11-28 ARTEX-002/003 private upload hardlinks: a synthetic Linux regression added a second filesystem name to a private upload or metadata file; the pre-fix quota scan accepted each as regular storage. The private path now requires one link at quota counting, metadata reads, attachment validation and broker transfer, checking the opened descriptor and final state at read boundaries. The normal unlinked upload remains accepted. Offline focused Linux race tests and server vet passed; native Windows private staging remains fail-closed. This does not prevent an actor with the server's identity from modifying a single-link file in place, nor prove operational isolation; ARTEX-002/003 remain partial.
+
+
+## Merge reconciliation with upstream v0.7.1 (2026-12-02)
+
+The local remediation branch and the upstream repository advanced in parallel after the fork point `3cb06383fd99ffe7686abe1d375de11da7cfad54`. This branch is now merged into `main` with upstream `8f91643b` (tag `v0.7.1`) as the base for every conflicted file.
+
+Conflict strategy: upstream shipped an equivalent, released and tested implementation of the same hardening work in the same window, so the branch's parallel versions are superseded rather than lost. The branch's additive work that upstream does not contain is re-applied on top of upstream's implementations.
+
+Kept from this branch:
+
+- The explicit workspace root allowlist (`tasks`, `sessions`, `drafts`, `workspace`) layered on top of upstream's `os.OpenRoot` confinement. The allowlist is strictly stronger than upstream's deny-list, so upstream's new workspace tests were adapted to the namespace model rather than the other way round.
+- The session revocation ledger, ported onto upstream's bearer-only session model, plus a bearer-based `POST /api/auth/logout`. Because upstream keeps bearer-only sessions, a cookie-only request is now rejected with `401` instead of `403`.
+- The atomic login snapshot (`db.GetAuthSnapshot`) and the monotonic password version for committed rotations. Database reads are authoritative (`setPasswordVersion`), so a repaired counter is not stuck.
+- The `no_new_privs` drop shim for the custom Python tool (ARTEX-001/005), which upstream's version silently dropped.
+- The campaign network rules API and the per-host asset deletion routes.
+- The `sandboxbroker` host-side pinned-digest broker. It stays compiled, tested and uninstalled, exactly as it was on this branch: `Server.taskSandboxes` is only assigned by tests. The broker-backed shell tool is `brokerBashTool`, to avoid a symbol collision with upstream's `sandboxBashTool`.
+- The full `docs/security` remediation set, the regression matrix and the ADR series.
+
+Superseded by upstream:
+
+- The branch's HttpOnly-cookie session model, `/api/auth/session` and `/api/auth/migrate`.
+- The branch's parallel workspace sandbox implementation.
+
+Explicitly not carried over:
+
+- Upstream's per-task disposable sandbox worker is not installed by default. `ARTEX_SANDBOX` stays opt-in and the broker remains disconnected from production startup, so this branch's own state is preserved.
+
+Migration renumbering: the branch migrations `0015`, `0016` and `0017` were renumbered to `0027_session_revocations.sql`, `0028_campaign_network_rules.sql` and `0029_network_direct_ip_intent.sql` so they sit above upstream's `0026`. Migration checksums are byte-based, so renumbering was required rather than optional.
+
+Verification of the merged tree: `go build ./...`, `go vet ./...` and `gofmt -l .` pass. The full `go test -p 1 ./...` suite passes in every package except two `server` tests, `TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser` and `TestSandboxSharedBrowserBlocksNonScopeNavigation`. Both fail identically on pristine upstream `8f91643b` on this host, because this network's DNS resolves the test domains (`*.test`, `app.example.com`) to `0.0.0.17`; they are environment failures, not merge regressions. On the frontend, `npm ci`, `tsc --noEmit`, `biome ci` and the `test:polling`, `test:replay`, `test:upload`, `test:traffic-stream`, `test:sse`, `test:auth` and `test:tamper-hooks` suites pass, and `test:i18n` passes with all four dictionaries at 2798 entries.
+
+Task-scoped chat attachments are still not admission-validated. That limitation is inherited from this branch and is not a regression introduced by the merge.
+
+## Upstream advisory verification (2026-12-02)
+
+GitHub published 31 security advisories for BaaRai/ARTEX on 2026-12-01 (and 8 earlier ones). Every one of them declares an affected range of `<= 0.7.0` and a state of `UNPATCHED`, which is misleading for a fork built on `v0.7.1`: upstream shipped the fixes for most of them in `v0.7.1`, which is the base of this merge.
+
+The fork's 2026-12-02 review reported 29 advisories fixed by its inherited code and two addressed by this branch. That review and its external matrix have not been independently revalidated against this 2026-12-03 reconciliation. The two additional changes below are partial mitigations, so this document does not claim that every affected path is closed.
+
+The fork's assessment attributes some residual paths to the explicit degraded mode `ARTEX_SANDBOX=off`. The default runner design uses a disposable worker container and per-task egress proxy, but this source merge has not established those boundaries in the operational deployment. ARTEX-001 and ARTEX-005 remain open.
+
+The two additional mitigations are:
+
+- `db/db.go` seeds two more built-in deny rules for the equivalent destructive-delete tools, under the `intercept_default_rules_v5` flag, so they also land on a database that already ran the v1-v4 seeds. The advisory asks for them explicitly; upstream did not implement them.
+- `server/customtool.go` gates the sandbox script path's code through `intercept.GateRenderedCommand`, the same gate the shipped script tool applies, so a script naming an unapproved target is refused before it runs.
+
+Verification of the patched tree: `go build ./...`, `go vet ./db/... ./server/...`, `gofmt -l db server`, the new regression tests (`TestFindDeletePattern`, `TestShutilRmtreePattern`, `TestSeedDefaultInterceptRulesV5AddsEquivalentDeleteRules`, `TestScriptToolWithInterpreterGatesUnapprovedTarget`) and the full `go test -p 1 ./...` suite.
+
+## Upstream sync (2026-12-02)
+
+Upstream `main` moved to `048e8a84` (65 commits past `v0.7.1`, 79 files, +3346/-172) and was merged into this fork. The merge produced two textual conflicts and one semantic conflict that git cannot see.
+
+Conflicts resolved:
+
+- `CHANGELOG.md`: both sides are kept. Upstream's new security entries and this fork's two entries are listed together.
+- `server/auth.go`: upstream replaced the strict token parser with a relaxed one (`parseSessionJWT`) that accepts tokens without the ARTEX subject, without an expiration and without a password version, so that tokens minted before the issuer and audience claims were added keep working. This fork keeps the stricter parser and adopts only the new checks on top of it: `parseSessionJWT` requires HS256, the ARTEX subject and an expiration; `verifyJWT` still requires an explicit password version equal to the current one, so a missing password claim stays distinct from version zero; and a token that carries an issuer or an audience other than ours is rejected. A token that carries neither is still accepted, so upgrading does not sign anyone out. `parseSessionClaims` remains as an alias for the callers in this fork.
+
+Semantic conflict (migration numbering): upstream added `db/migrations/0027_intercept_pending_summary.sql`, but this fork already uses 0027-0029 for the session revocation ledger, the campaign network rules and the direct-IP intent. The migration loader refuses a duplicated version, so upstream's migration was renumbered to `0030_intercept_pending_summary.sql`. The chain is now 0001-0026 (upstream), 0027-0029 (this fork) and 0030 (upstream). Nothing referenced the old file name.
+
+Adapted upstream test: `server/auth_jwt_test.go` builds `sessionClaims.Pwd` as an `int64`; this fork keeps the field as `*int64` so that a missing password version is distinct from version zero, so the test passes the value by pointer. No behaviour changes.
+
+Adapted migration test: `db/campaign_network_rules_test.go` cut the "prior" migration set by file name, so the migration upstream added after this fork's own ones landed in the prior set and the loader refused to apply the missing ones (migrations are appended, never inserted). The cut is now by version, and the expected migration count and latest version are read from the embedded migration directory instead of being hardcoded, so a later migration does not break the test again. The test's intent is unchanged.
+Verification of the synced tree: `gofmt -l .` clean, `go build ./...`, `go vet ./...`, the full `go test -p 1 ./...` suite, `npm ci`, `tsc --noEmit`, `biome ci src` with 0 errors, `test:i18n` and the sixteen frontend suites.
+
+## Web pre-commit hook and the theme preset generator (2026-12-02)
+
+The `web/` pre-commit hook was inherited from upstream broken, and it stayed broken because it never ran: Git executes the hooks with the repository root as the working directory, but every command in `web/.husky/pre-commit` belongs to the `web/` package. The preset generator could not find `web/package.json` and failed with ENOENT; `git add src/lib/preferences/theme.ts` matched no path, because the pathspec was relative to the wrong directory; and `npm exec -- lint-staged` fell back to downloading lint-staged from the public registry instead of using the installed one, so a commit could also pull a package from the internet. The hook exited 127 and aborted every commit, which is why the earlier commits in this fork were made with `--no-verify`.
+
+Two divergences from upstream, both inside `web/`:
+
+- `web/.husky/pre-commit` changes to `web/` before running the package commands. The commands and their order are upstream's; only the working directory is fixed.
+- `web/src/scripts/generate-theme-presets.ts` writes the generated block as TypeScript source instead of `JSON.stringify`, so the built-in preset's label is emitted as the `t("Default")` call the translation layer needs. Without this the generator, and therefore the hook, reverted `label: t("Default")` to `label: "Default"`, silently dropping the translation the UI translation commit had introduced. The hook can only be enabled once this is fixed, so the two changes belong together.
+
+The generator's own docstring said the step was automated by a "Husky pre-push hook"; the hook in the tree is a pre-commit one, and the text now says so.
+
+`ARTEX_LLM_NO_PROXY` joins the sealed and scrubbed set in `server/env_scrub.go`: the bypass list names internal hosts, so like the proxy and the endpoint URL it is read only at startup and never handed to a child process. The linux environment-handoff test covers it.
+
+Verification: the hook was run exactly as Git runs it, from the repository root, and exited 0 leaving the tree unchanged (the generator reports "No changes in theme.ts", so it is idempotent against the committed file). `npx biome ci .` reports 0 errors, `npx tsc --noEmit` passes, `npm run test:i18n` passes 8/8 and the static build succeeds. The commit carrying these changes was made without `--no-verify`, so the fixed hook ran on it.
+
+## Fork reconciliation review (2026-12-03)
+
+This worktree merges fork `main` at `fa462aaa` into the local Galactus integration history. Earlier verification statements above describe their respective historical trees; they are not validation of this merge.
+
+The advisory changes in `a42a6284` remain defense in depth. The additional intercept patterns cover their literal examples but can be bypassed by equivalent shell/Python forms. The script target gate checks literal rendered targets before execution, but does not detect destinations computed at runtime and does not replace sandbox egress enforcement. Do not treat either advisory as fully closed on this review alone. ARTEX-001 and ARTEX-005 remain open pending operational isolation and egress evidence.
+
+The `ARTEX_LLM_NO_PROXY` setting from `2930ce12` is captured before environment scrubbing and now also applies to saved and temporary LLM profiles. Restrict its value to exact local model destinations where possible; wildcard and suffix patterns can permit much broader direct egress.
+
+The fork's browser-token changes were reconciled to retain server-owned HttpOnly `artex_session` cookies, CSRF checks and the one-time legacy session migration. The old lineage converter was removed because its migration-15/18 assumptions conflict with this merged chain. The source merge does not authorize an operational database migration or deployment.

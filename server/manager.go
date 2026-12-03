@@ -89,6 +89,11 @@ type Task struct {
 	// a burst into one round, so several may pile up before drainTriggers() clears them.
 	trigMu          sync.Mutex
 	pendingTriggers []agent.TriggerEvent
+
+	// planResets counts Engine.ResumePlanning calls (operator resumes). A
+	// planning round that sees it change clears the recovery state its own
+	// failure may have written after the reset did (Engine.plannerLoop).
+	planResets atomic.Uint64
 }
 
 // taskLifecycleState is an internally consistent view of the mutable task
@@ -440,6 +445,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		dir = abs
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := prepareWorkspaceRoot(dir); err != nil {
 		return nil, err
 	}
 	if err := prepareWorkspaceRoot(dir); err != nil {
@@ -1854,16 +1862,17 @@ type stagedTaskPath struct {
 }
 
 type taskFileDeleteStage struct {
-	stageDir string
-	moves    []stagedTaskPath
-	deleted  bool
-	done     bool
+	stageDirs []string
+	moves     []stagedTaskPath
+	deleted   bool
+	done      bool
 }
 
 // stageTaskFiles atomically renames the task workspace, its command-output spill
-// directory and owned transcripts to a same-filesystem staging directory. The
-// trailing dash in the transcript prefix is significant: exploration 12 must not
-// match exploration 123.
+// directory and owned transcripts into staging directories next to their sources.
+// These parents can be separate mounts (for example, a task workspace bind mount
+// inside the Docker Desktop data volume). The trailing dash in the transcript
+// prefix is significant: exploration 12 must not match exploration 123.
 func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDeleteStage, error) {
 	stage := &taskFileDeleteStage{}
 	var targets []string
@@ -1915,22 +1924,22 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 		return stage, nil
 	}
 
-	parent := filepath.Join(dataDir, ".delete-staging")
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return nil, err
-	}
-	stage.stageDir, err = os.MkdirTemp(parent, "task-"+taskID+"-")
-	if err != nil {
-		return nil, err
-	}
+	byParent := make(map[string]string)
 	for _, source := range targets {
-		staged := filepath.Join(stage.stageDir, fmt.Sprintf("%d-%s", len(stage.moves), filepath.Base(source)))
+		parent := filepath.Dir(source)
+		stageDir := byParent[parent]
+		if stageDir == "" {
+			stageDir, err = os.MkdirTemp(parent, ".delete-staging-"+taskID+"-")
+			if err != nil {
+				return nil, rollbackTaskDelete(fmt.Errorf("create task file stage in %s: %w", parent, err), nil, stage)
+			}
+			stage.stageDirs = append(stage.stageDirs, stageDir)
+			byParent[parent] = stageDir
+		}
+		staged := filepath.Join(stageDir, filepath.Base(source))
 		if err := os.Rename(source, staged); err != nil {
 			cause := fmt.Errorf("stage task file %s: %w", source, err)
-			if restoreErr := stage.rollback(); restoreErr != nil {
-				return nil, errors.Join(cause, fmt.Errorf("restore partially staged task files: %w", restoreErr))
-			}
-			return nil, cause
+			return nil, rollbackTaskDelete(cause, nil, stage)
 		}
 		stage.moves = append(stage.moves, stagedTaskPath{source: source, staged: staged})
 	}
@@ -1942,9 +1951,18 @@ func (s *taskFileDeleteStage) commit() error {
 	if s == nil || s.done {
 		return nil
 	}
-	err := os.RemoveAll(s.stageDir)
 	s.done = true
-	return err
+	return s.removeStageDirs()
+}
+
+func (s *taskFileDeleteStage) removeStageDirs() error {
+	var errs []error
+	for _, dir := range s.stageDirs {
+		if err := os.RemoveAll(dir); err != nil {
+			errs = append(errs, fmt.Errorf("remove task file stage %s: %w", dir, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (s *taskFileDeleteStage) rollback() error {
@@ -1969,12 +1987,10 @@ func (s *taskFileDeleteStage) rollback() error {
 			errs = append(errs, fmt.Errorf("restore %s: %w", move.source, err))
 		}
 	}
-	if len(errs) == 0 && s.stageDir != "" {
-		if err := os.RemoveAll(s.stageDir); err != nil {
-			errs = append(errs, fmt.Errorf("remove task file stage: %w", err))
-		}
-	}
 	s.done = true
+	if len(errs) == 0 {
+		return s.removeStageDirs()
+	}
 	return errors.Join(errs...)
 }
 
@@ -2164,4 +2180,34 @@ func (t *Task) drainTriggers() []agent.TriggerEvent {
 	ev := t.pendingTriggers
 	t.pendingTriggers = nil
 	return ev
+}
+
+// ExtendTaskTimeout adds addSeconds to the task's timeout budget and updates its
+// live lifecycle deadline. Returns (newTimeoutSeconds, deadlineUnix, err).
+func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return 0, 0, err
+	}
+	newTimeout, dl, err := m.pg.ExtendTaskTimeout(n, addSeconds)
+	if err != nil {
+		return 0, 0, err
+	}
+	var dlUnix int64
+	if dl != nil {
+		dlUnix = dl.Unix()
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.TimeoutSeconds = newTimeout
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			if dlUnix > 0 {
+				state.DeadlineAt = dlUnix
+			}
+		})
+	}
+	m.mu.Unlock()
+	return newTimeout, dlUnix, nil
 }

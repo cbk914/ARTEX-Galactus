@@ -93,7 +93,7 @@ func TestSecretEnvCoversCredentialURLs(t *testing.T) {
 	if err != nil {
 		t.Skip("no sh in PATH")
 	}
-	for _, k := range []string{"ARTEX_LLM_PROXY", "ARTEX_LLM_BASE_URL"} {
+	for _, k := range []string{"ARTEX_LLM_PROXY", "ARTEX_LLM_BASE_URL", "ARTEX_LLM_NO_PROXY"} {
 		if !isSecretName(k) {
 			t.Errorf("%s is not in secretEnv", k)
 		}

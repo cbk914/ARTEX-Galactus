@@ -20,7 +20,7 @@ export const auth = {
 let migration: Promise<void> | null = null;
 
 export function migrateLegacySession(): Promise<void> {
-  if (migration) return migration;
+  if (migration !== null) return migration;
   migration = (async () => {
     if (typeof window === "undefined") return;
     const token = localStorage.getItem(LEGACY_TOKEN_KEY);

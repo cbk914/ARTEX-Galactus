@@ -27,7 +27,7 @@ represented as such a boundary.
 
 ## Staged decision ledger
 
-Local commit `2a79fb7` adds migration `0016_campaign_network_rules.sql` with
+Local commit `2a79fb7` adds migration `0028_campaign_network_rules.sql` with
 campaign network decisions and a separate revocation table. Application writes
 insert decisions and revocations as separate rows. No historical `task_scope`, asset,
 target pin or interception row is copied into it. `db.RecordCampaignNetworkRule`

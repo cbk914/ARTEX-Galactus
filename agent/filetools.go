@@ -48,6 +48,11 @@ func defaultTools(base string) []actool.CoreTool {
 	return defaultToolsWithTaskShell(base, nil)
 }
 
+// defaultToolsWithTaskShell is defaultTools with an optional broker-backed task
+// shell. Without a runner the Bash tool goes through the process-wide sandbox
+// executor (see sandbox.go) and the file tools stay confined to the run's working
+// directory. With a runner, shell and file calls are handed to the broker that
+// owns the task's campaign sandbox instead.
 func defaultToolsWithTaskShell(base string, runner TaskShellRunner) []actool.CoreTool {
 	all := actool.DefaultTools()
 	out := make([]actool.CoreTool, 0, len(all))
@@ -59,8 +64,12 @@ func defaultToolsWithTaskShell(base string, runner TaskShellRunner) []actool.Cor
 				fileRunner, _ := runner.(TaskFileRunner)
 				t = &sandboxFileTool{CoreTool: t, runner: fileRunner}
 			}
-		} else if t.Name() == "Bash" && runner != nil {
-			t = &sandboxBashTool{CoreTool: t, runner: runner}
+		} else if t.Name() == "Bash" {
+			if runner != nil {
+				t = &brokerBashTool{CoreTool: t, runner: runner}
+			} else {
+				t = &sandboxBashTool{CoreTool: t}
+			}
 		}
 		out = append(out, t)
 	}

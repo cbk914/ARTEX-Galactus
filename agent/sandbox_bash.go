@@ -23,23 +23,23 @@ type TaskOutputStorer interface {
 	StoreOutput(context.Context, RunInfo, []byte) (string, error)
 }
 
-// sandboxBashTool keeps the SDK's permission check while replacing its host
+// brokerBashTool keeps the SDK's permission check while replacing its host
 // subprocess path for task runs. The advertised contract matches the broker's
 // synchronous, 30-second execution limit.
-type sandboxBashTool struct {
+type brokerBashTool struct {
 	actool.CoreTool
 	runner TaskShellRunner
 }
 
-func (t *sandboxBashTool) Description() string {
+func (t *brokerBashTool) Description() string {
 	return "Executes a shell command in this task's isolated sandbox and returns combined stdout and stderr. Commands are synchronous and limited to 30 seconds."
 }
 
-func (t *sandboxBashTool) Prompt() string {
+func (t *brokerBashTool) Prompt() string {
 	return "Run one shell command in the task sandbox. The command may use shell syntax, but it cannot run in the background. The sandbox has no access to host paths or other tasks."
 }
 
-func (t *sandboxBashTool) InputSchema() map[string]any {
+func (t *brokerBashTool) InputSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -50,7 +50,7 @@ func (t *sandboxBashTool) InputSchema() map[string]any {
 	}
 }
 
-func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+func (t *brokerBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	var in struct {
 		Command         string `json:"command"`
 		TimeoutMS       int    `json:"timeout_ms"`

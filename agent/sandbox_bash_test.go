@@ -49,13 +49,13 @@ func (shellWithoutOutputStore) Run(_ context.Context, _ RunInfo, _ string) (stri
 
 func TestTaskBashLongOutputStaysInCampaignSandbox(t *testing.T) {
 	runner := &recordingTaskShell{output: strings.Repeat("private", 20)}
-	bash := &sandboxBashTool{runner: runner}
+	bash := &brokerBashTool{runner: runner}
 	ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 41, ExplorationID: 73})
 	result, err := bash.Call(ctx, json.RawMessage(`{"command":"printf private"}`), &actool.ToolContext{MaxOutputChars: 20, OutputDir: t.TempDir()})
 	if err != nil || result.IsError || !strings.Contains(result.Flatten(), "/artifacts/private-output.txt") || string(runner.stored) != runner.output {
 		t.Fatalf("private output result=%q stored=%d err=%v", result.Flatten(), len(runner.stored), err)
 	}
-	missing := &sandboxBashTool{runner: shellWithoutOutputStore{}}
+	missing := &brokerBashTool{runner: shellWithoutOutputStore{}}
 	result, err = missing.Call(ctx, json.RawMessage(`{"command":"printf private"}`), &actool.ToolContext{MaxOutputChars: 20, OutputDir: t.TempDir()})
 	if err != nil || !result.IsError || !strings.Contains(result.Flatten(), "private output storage is unavailable") {
 		t.Fatalf("missing private store: %q, %v", result.Flatten(), err)
@@ -90,7 +90,7 @@ func TestTaskBashRoutesWithExplicitIdentity(t *testing.T) {
 
 func TestTaskBashFailsClosedWithoutIdentityOrUnsupportedMode(t *testing.T) {
 	runner := &recordingTaskShell{}
-	bash := &sandboxBashTool{runner: runner}
+	bash := &brokerBashTool{runner: runner}
 	cases := []struct {
 		name  string
 		ctx   context.Context
@@ -116,7 +116,7 @@ func TestTaskBashFailsClosedWithoutIdentityOrUnsupportedMode(t *testing.T) {
 
 func TestTaskBashPreservesNonzeroOutput(t *testing.T) {
 	runner := &recordingTaskShell{exitCode: 7}
-	bash := &sandboxBashTool{runner: runner}
+	bash := &brokerBashTool{runner: runner}
 	ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 41, ExplorationID: 73})
 	result, err := bash.Call(ctx, json.RawMessage(`{"command":"exit 7"}`), nil)
 	if err != nil || !strings.Contains(result.Flatten(), "sandbox diagnostic") || !strings.Contains(result.Flatten(), "[exit code 7]") {

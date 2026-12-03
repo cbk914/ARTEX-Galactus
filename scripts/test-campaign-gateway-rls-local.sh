@@ -70,7 +70,7 @@ if [ -n "$source_dir" ]; then
     cd "$source_dir"
     ARTEX_PG_DSN="postgres://postgres@localhost/artex_rls?host=$base&port=55492&sslmode=disable" \
         GOPROXY=off GOSUMDB=off go test -race -v ./db \
-        -run 'Test(CampaignNetworkRulesMigrationPreservesPriorData|DirectIntentMigrationDefaultsToPeerOnly|OpenRecordsEmbeddedMigrations|OpenMigratesFreshDatabase|ConvertMainChatBridgeLineagePreservesData)$' \
+        -run 'Test(CampaignNetworkRulesMigrationPreservesPriorData|DirectIntentMigrationDefaultsToPeerOnly|OpenRecordsEmbeddedMigrations|OpenMigratesFreshDatabase)$' \
         -count=1 -timeout=180s
     psql -X -v ON_ERROR_STOP=1 -h "$base" -p 55492 -U postgres -d postgres -q \
         -c 'CREATE DATABASE artex_gateway_role_test'

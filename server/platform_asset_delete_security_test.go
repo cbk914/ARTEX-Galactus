@@ -59,7 +59,9 @@ func TestGlobalHostDeletionRequiresOperatorSession(t *testing.T) {
 	foreign.Header.Set("Origin", "https://evil.example")
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, foreign)
-	if rec.Code != http.StatusForbidden || remaining() != 2 {
+	// The session is a bearer token, not an ambient cookie: a foreign page
+	// that only carries the cookie cannot delete anything.
+	if rec.Code != http.StatusUnauthorized || remaining() != 2 {
 		t.Fatalf("foreign-cookie delete: %d remaining=%d", rec.Code, remaining())
 	}
 	confirmed := `{"host":"` + host + `","confirm_host":"` + host + `"}`

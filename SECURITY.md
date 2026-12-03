@@ -49,6 +49,8 @@ When a task has no allow-list, any scanner-classified in-scope asset that is not
 
 Operators running self-hosted LLM gateways or Ollama on a LAN or Docker bridge can allow specific endpoints with `ARTEX_LLM_PRIVATE_ENDPOINTS`, a comma-separated list of exact `host:port` entries (for example, `127.0.0.1:11434,host.docker.internal:11434,192.168.1.10:11434`). A URL whose `host:port` matches an entry may resolve to a loopback or private address, or to an address in `100.64.0.0/10` or `198.18.0.0/15` (an overlay network, a fake-IP resolver), while scheme restrictions, link-local/cloud-metadata blocks, the other reserved ranges above, and redirect validation still apply; everything else stays refused. Leaving `ARTEX_LLM_PRIVATE_ENDPOINTS` unset or empty keeps the strict public-only policy.
 
+The LLM proxy set in `ARTEX_LLM_PROXY` captures every LLM request, including the ones aimed at a private model server: a SOCKS5 proxy cannot route to a private address, so such a request fails or travels onto the proxy circuit. `ARTEX_LLM_NO_PROXY` lists the destinations that are reached directly instead, bypassing the proxy: `host`, `host:port`, `.domain` (the domain and its subdomains), a CIDR block, an IP literal, or `*` for every destination, comma-separated. It is read from the environment at startup only, it is not inherited by the child processes ARTEX spawns, and leaving it unset keeps every LLM request on the proxy. Use exact `host:port` entries for local models; `*` and domain suffixes can bypass the proxy for much more traffic.
+
 ## Agent Process Isolation
 
 The server uses a privileged control plane and drops Bash, interactive shell, custom-tool and stdio MCP child processes to an executor UID/GID when execution privilege is enabled. File tools use `os.Root` confinement to their run directory. Key files and configuration are kept outside the executor's writable paths. These controls reduce exposure to the control plane, but **they do not isolate campaigns**: all campaigns currently share one executor UID/GID, one `<data>/exec-home` and cache, and a group that can read run directories and spill files from other campaigns. A disposable synthetic Linux probe confirmed cross-campaign file read/write, shared HOME state and process signaling. No campaign-specific process or network sandbox is implemented. A separate loopback-only mock probe confirmed an unapproved custom-tool executor connection. The target gate is not a substitute for a network boundary around arbitrary child processes. On the local branch, `/api/ready` returns 503 for an explicitly degraded control-plane isolation self-test; a 200 response still does not certify separation between campaigns. See [ADR 0002](docs/security/adr/0002-campaign-execution-boundary.md) for the proposed broker and [ADR 0003](docs/security/adr/0003-campaign-network-authorization.md) for network policy gates.
@@ -109,3 +111,14 @@ We welcome ethical security research. If you follow this policy and test only wi
 - If you do not receive a response within a reasonable time, please ping the contact channel above before disclosing.
 
 Thank you for helping make ARTEX safer.
+
+## Key rotation & fail-closed startup
+
+- **Fail-closed startup**: ARTEX tightens the key directory to `0700` on startup
+  (counteracting host bind mounts that mask the image's `0700`), verifies in
+  `IsolationSelfTest` that `keys/`, `jwt.key`, `secret.key`, and `config.json`
+  are unreadable by the executor UID, and refuses to start if isolation checks
+  fail unless `ARTEX_ALLOW_UNISOLATED=1` is explicitly set.
+- **Secret rotation**: Use `scripts/rotate-secrets.sh` (see `docs/OPS.md`) to
+  atomically rotate `jwt.key` and `secret.key`, re-encrypt all database secrets
+  at rest in one transaction, and invalidate all active JWT sessions.

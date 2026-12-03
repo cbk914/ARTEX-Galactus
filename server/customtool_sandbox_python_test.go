@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -98,6 +100,31 @@ func TestScriptToolKeepsLongOutputInsideTaskSandbox(t *testing.T) {
 	entries, err := os.ReadDir(outputDir)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("host output spill found: %v, %v", entries, err)
+	}
+}
+
+// GHSA-8g8c part 3: the branch's sandbox script path gates the script code
+// like the shipped script tool does. An unapproved target refuses the call
+// before the script runs, in the sandbox path and in the local path alike.
+func TestScriptToolWithInterpreterGatesUnapprovedTarget(t *testing.T) {
+	g := newGateServer(t)
+	on := true
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+	_, hits, host, port := countingServer(t)
+	key := net.JoinHostPort(host, port)
+	code := "import urllib.request\n" +
+		"opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n" +
+		"print(opener.open('http://" + key + "/script', timeout=20).read().decode())\n"
+
+	result, err := g.s.runScriptToolWithInterpreter(gatedCtx(task, 0), "probe_script", scriptExec{Code: code}, nil, nil, "python3")
+	if err != nil || !result.IsError || !strings.Contains(result.Flatten(), "TARGET_APPROVAL_PENDING") {
+		t.Fatalf("gated script: err=%v out=%q hits=%d, want a refusal before the script runs", err, result.Flatten(), hits.Load())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("the gated script reached its target: %d hits", hits.Load())
+	}
+	if _, _, _, ok := openTargetRequest(t, g.m.pg, task.ID, key); !ok {
+		t.Fatal("the gate did not open a request for the target the script names")
 	}
 }
 

@@ -3,4 +3,3 @@
 db/migrations/*.sql text eol=lf
 scripts/poc/ export-ignore
 skills/edr-bypass-re/ export-ignore
-skills/php2shell/ export-ignore

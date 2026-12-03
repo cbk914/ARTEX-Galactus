@@ -232,8 +232,8 @@ func TestBrowserSessionUpgradeLogoutAndLocalStreamCORS(t *testing.T) {
 		name, host, origin, wantOrigin, wantCredentials string
 	}{
 		{"dev stream", "localhost:8787", "http://localhost:5173", "http://localhost:5173", "true"},
-		{"other local origin", "localhost:8787", "http://localhost:5174", "*", ""},
-		{"public backend", "console.example", "http://localhost:5173", "*", ""},
+		{"other local origin", "localhost:8787", "http://localhost:5174", "", ""},
+		{"public backend", "console.example", "http://localhost:5173", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/api/logs/stream", nil)

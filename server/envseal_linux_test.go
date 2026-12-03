@@ -59,8 +59,10 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		"ARTEX_LLM_API_KEY":        "synthetic-gateway-token",
 		"ARTEX_LLM_CUSTOM_HEADERS": "X-Example-Secret: synthetic-header-value\nX-Example-Route: demo",
 		// Proxy and endpoint URLs can carry credentials in their userinfo.
-		"ARTEX_LLM_PROXY":                    "http://proxyuser:proxypass@proxy.internal:3128",
-		"ARTEX_LLM_BASE_URL":                 "https://apiuser:apipass@llm.internal/v1",
+		"ARTEX_LLM_PROXY":    "http://proxyuser:proxypass@proxy.internal:3128",
+		"ARTEX_LLM_BASE_URL": "https://apiuser:apipass@llm.internal/v1",
+		// The bypass list names internal hosts, so it is sealed like the URLs above.
+		"ARTEX_LLM_NO_PROXY":                 "host.docker.internal,127.0.0.0/8",
 		"ARTEX_ARCHIVE_S3_ACCESS_KEY_ID":     "AKIATESTONLY",
 		"ARTEX_ARCHIVE_S3_SECRET_ACCESS_KEY": "s3-secret-test",
 		"ARTEX_ARCHIVE_S3_SESSION_TOKEN":     "",

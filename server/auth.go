@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -83,6 +84,9 @@ var jwtLegacyBaseDir = config.BaseDir
 func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
 	if err := os.MkdirAll(keyDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create jwt key dir: %w", err)
+	}
+	if err := os.Chmod(keyDir, 0o700); err != nil {
+		return nil, fmt.Errorf("chmod jwt key dir: %w", err)
 	}
 	path := filepath.Join(keyDir, jwtKeyFilename)
 	if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -174,6 +178,13 @@ func samePath(a, b string) bool {
 	return a == b
 }
 
+// jwtIssuer and jwtAudience go into every new session token. Tokens issued
+// before they were added carry neither claim and are still accepted.
+const (
+	jwtIssuer   = "artex"
+	jwtAudience = "artex-api"
+)
+
 // sessionClaims carries the password version the token was signed under.
 // Two changes in the same second get different versions, so a cutoff based on
 // the issued-at second cannot leave the older token valid.
@@ -196,6 +207,8 @@ func signJWTVersion(key []byte, version int64) (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{
 		Pwd: &version,
 		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    jwtIssuer,
+			Audience:  jwt.ClaimStrings{jwtAudience},
 			Subject:   "ARTEX",
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(jwtTTL)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -204,21 +217,44 @@ func signJWTVersion(key []byte, version int64) (string, error) {
 	}).SignedString(key)
 }
 
-// parseSessionClaims applies the same token constraints for authorization and
-// approver attribution. A missing pwd claim is distinct from version zero.
-func parseSessionClaims(tokenStr string, key []byte) (*sessionClaims, bool) {
+// parseSessionJWT returns the claims of tokenStr when it is a valid,
+// non-expired session token. Only HS256 is accepted, the ARTEX subject, an
+// expiration and an explicit password version are required, and the issuer
+// and the audience are checked when present: a token issued before those
+// claims were added carries neither and stays valid until it expires.
+func parseSessionJWT(tokenStr string, key []byte) (*sessionClaims, bool) {
 	claims := &sessionClaims{}
 	t, err := jwt.ParseWithClaims(tokenStr, claims, func(*jwt.Token) (any, error) {
 		return key, nil
 	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
 		jwt.WithExpirationRequired(), jwt.WithSubject("ARTEX"))
-	return claims, err == nil && t.Valid && claims.Pwd != nil
+	if err != nil || !t.Valid {
+		return nil, false
+	}
+	// A missing password version is not version zero: a session token that
+	// does not carry one is not a session of this deployment.
+	if claims.Pwd == nil {
+		return nil, false
+	}
+	if claims.Issuer != "" && claims.Issuer != jwtIssuer {
+		return nil, false
+	}
+	if len(claims.Audience) > 0 && !slices.Contains(claims.Audience, jwtAudience) {
+		return nil, false
+	}
+	return claims, true
+}
+
+// parseSessionClaims applies the same token constraints for authorization and
+// approver attribution. A missing pwd claim is distinct from version zero.
+func parseSessionClaims(tokenStr string, key []byte) (*sessionClaims, bool) {
+	return parseSessionJWT(tokenStr, key)
 }
 
 // verifyJWT accepts only a current-version ARTEX session with all required claims.
 func verifyJWT(tokenStr string, key []byte, version int64) bool {
-	claims, ok := parseSessionClaims(tokenStr, key)
-	return ok && version >= 0 && *claims.Pwd == version
+	claims, ok := parseSessionJWT(tokenStr, key)
+	return ok && version >= 0 && claims.Pwd != nil && *claims.Pwd == version
 }
 
 // sessionOK reports whether token is still a session for the password version
@@ -252,9 +288,10 @@ func (s *Server) passwordVersionKey() string {
 	return authPwdVersionKey
 }
 
-// applyPasswordVersion records a version that was just committed or read.
-// Concurrent rotations can finish their post-commit work out of order; an
-// older completion must not resurrect sessions from the previous password.
+// applyPasswordVersion records a version that was just committed. Concurrent
+// rotations can finish their post-commit work out of order; an older
+// completion must not resurrect sessions from the previous password, so the
+// counter never goes back.
 func (s *Server) applyPasswordVersion(n int64) {
 	for {
 		current := s.pwdVersion.Load()
@@ -265,9 +302,19 @@ func (s *Server) applyPasswordVersion(n int64) {
 	s.pwdState.Store(pwdReady)
 }
 
-// jwtSubject returns the subject of a valid ARTEX session, and "" otherwise.
+// setPasswordVersion records a version read from the database. A read is
+// authoritative: the counter in the database is the truth, even when it is
+// lower than the value this process had cached (a repaired or reset counter
+// must not leave every session rejected).
+func (s *Server) setPasswordVersion(n int64) {
+	s.pwdVersion.Store(n)
+	s.pwdState.Store(pwdReady)
+}
+
+// jwtSubject returns the subject of tokenStr when it is a valid, non-expired
+// session token (parseSessionJWT), and "" otherwise.
 func jwtSubject(tokenStr string, key []byte) string {
-	claims, ok := parseSessionClaims(tokenStr, key)
+	claims, ok := parseSessionJWT(tokenStr, key)
 	if !ok {
 		return ""
 	}
@@ -284,8 +331,8 @@ func (s *Server) approver(r *http.Request) string {
 	return jwtSubject(tok, s.jwtKey)
 }
 
-// extractToken reads the JWT from Authorization: Bearer or the browser cookie.
-// URL parameters are never session credentials: URLs can reach logs and history.
+// extractToken prefers Authorization: Bearer for API clients, then the
+// server-owned HttpOnly browser session. URLs never carry session credentials.
 func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
@@ -296,9 +343,6 @@ func extractToken(r *http.Request) string {
 	return ""
 }
 
-// cookieAuthenticated reports whether extractToken takes the session from the
-// server-owned cookie. The browser attaches that cookie on its own, to requests
-// a foreign page makes as well; a bearer token is put there by the caller.
 func cookieAuthenticated(r *http.Request) bool {
 	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 		return false
@@ -307,43 +351,34 @@ func cookieAuthenticated(r *http.Request) bool {
 	return err == nil && c.Value != ""
 }
 
-// sameOrigin reports whether the browser states that the request comes from a
-// page of this server: Sec-Fetch-Site is same-origin, or Origin names the
-// scheme, host and port the request was sent to. Scripts can set neither
-// header. A request that carries neither is not same-origin.
+// sameOrigin requires a matching Origin when one is present. If Origin is
+// absent, only the browser's same-origin Fetch Metadata assertion is accepted.
 func sameOrigin(r *http.Request) bool {
-	if r.Header.Get("Sec-Fetch-Site") == "same-origin" {
-		return true
+	if origin := r.Header.Get("Origin"); origin != "" {
+		if origin == os.Getenv("ARTEX_BROWSER_DEV_ORIGIN") && localBrowserDevOrigin(origin, r.Host) {
+			return true
+		}
+		return originMatchesRequest(r)
 	}
-	// The static console's local development server proxies HTTP requests and
-	// connects to backend streams directly. Trust only its explicitly configured
-	// loopback origin, which localBrowserDevOrigin validates against this host.
-	if origin := r.Header.Get("Origin"); origin != "" &&
-		origin == os.Getenv("ARTEX_BROWSER_DEV_ORIGIN") && localBrowserDevOrigin(origin, r.Host) {
-		return true
-	}
+	return r.Header.Get("Sec-Fetch-Site") == "same-origin"
+}
+
+// originMatchesRequest checks exact scheme and host:port before CORS echo.
+func originMatchesRequest(r *http.Request) bool {
 	o, err := url.Parse(r.Header.Get("Origin"))
-	if err != nil || o.Host == "" {
+	if err != nil || o.Host == "" || o.User != nil || o.Path != "" || o.RawQuery != "" || o.Fragment != "" {
 		return false
 	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	return o.Scheme == scheme && hostWithPort(o.Host, scheme) == hostWithPort(r.Host, scheme)
+	return strings.EqualFold(o.Scheme, scheme) && hostWithPort(o.Host, scheme) == hostWithPort(r.Host, scheme)
 }
 
-// browserCookieSecure permits plain HTTP only on the local development host.
-// A public Host is treated as HTTPS-facing even if a reverse proxy terminates
-// TLS before forwarding to ARTEX. This fails closed for direct public HTTP.
+// browserCookieSecure permits plain HTTP only on local development hosts.
 func browserCookieSecure(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	// A TLS-terminating proxy may forward its internal loopback Host. Either
-	// signal is sufficient to require Secure; a spoof can only make the cookie
-	// more restrictive, never turn Secure off.
-	if strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 		return true
 	}
 	if origin, err := url.Parse(r.Header.Get("Origin")); err == nil && origin.Scheme == "https" {
@@ -381,8 +416,7 @@ func clearLegacyBrowserCookie(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Browser logins opt in to a server-owned HttpOnly cookie. Legacy API clients
-// keep the JSON bearer response, so they do not have to adopt cookie auth.
+// Browser logins opt in to an HttpOnly cookie. API clients keep JSON bearer.
 func writeLoginSession(w http.ResponseWriter, r *http.Request, token string) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Header.Get("X-ARTEX-Browser-Session") != "1" {
@@ -411,11 +445,31 @@ func hostWithPort(host, scheme string) string {
 	return strings.ToLower(u.Hostname()) + ":" + port
 }
 
-// requireAuth wraps h with JWT validation.
-// /api/auth/*, /api/health and /api/ready are exempt.
-// A state-changing request whose session is the cookie must be same-origin
-// (see sameOrigin), so that a foreign page cannot act with the operator's
-// session. Requests that carry a bearer token, and GET and HEAD, are not checked.
+// loopbackOrigin reports whether the Origin and the request target are both
+// loopback names, on any port. `next dev` serves the console on :3000 and opens
+// the live streams directly against the Go backend on :8787, which is a
+// cross-origin request that the strict same-origin policy refuses. Only cors()
+// uses this.
+func loopbackOrigin(r *http.Request) bool {
+	o, err := url.Parse(r.Header.Get("Origin"))
+	if err != nil || o.Host == "" {
+		return false
+	}
+	target := url.URL{Host: r.Host}
+	return isLoopbackHost(o.Hostname()) && isLoopbackHost(target.Hostname())
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// requireAuth wraps h with JWT validation. Cookie-backed mutations require
+// same-origin browser requests; bearer API clients remain compatible.
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
@@ -435,7 +489,7 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 			if cookieAuthenticated(r) && !sameOrigin(r) {
-				writeErr(w, 403, "cross-origin request refused: a cookie session can change state only from the console's own origin; send the token as Authorization: Bearer instead")
+				writeErr(w, http.StatusForbidden, "cross-origin cookie mutation refused")
 				return
 			}
 		}
@@ -536,20 +590,20 @@ func (s *Server) authMigrate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// authLogout persists the token digest before clearing the browser cookie.
-// A database outage fails closed so a copied bearer cannot silently survive.
+// authLogout durably revokes the active token before the browser drops it.
 func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
-	if !cookieAuthenticated(r) {
-		writeErr(w, http.StatusUnauthorized, "browser session cookie required")
+	token := extractToken(r)
+	if token == "" {
+		writeErr(w, http.StatusUnauthorized, "session token required")
 		return
 	}
-	if !sameOrigin(r) {
+	browser := cookieAuthenticated(r)
+	if browser && !sameOrigin(r) {
 		writeErr(w, http.StatusForbidden, "cross-origin cookie logout refused")
 		return
 	}
-	cookie, _ := r.Cookie(browserSessionCookie)
-	claims, valid := parseSessionClaims(cookie.Value, s.jwtKey)
-	if !valid || !s.sessionOK(cookie.Value) {
+	claims, valid := parseSessionClaims(token, s.jwtKey)
+	if !valid || !s.sessionOK(token) {
 		writeErr(w, http.StatusUnauthorized, "session is invalid or expired")
 		return
 	}
@@ -557,30 +611,37 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
 		return
 	}
-	legacy, legacyErr := r.Cookie(legacyBrowserCookie)
-	if legacyErr == nil && legacy.Value != "" && legacy.Value != cookie.Value {
-		legacyClaims, valid := parseSessionClaims(legacy.Value, s.jwtKey)
-		if valid && *legacyClaims.Pwd == s.pwdVersion.Load() {
-			revoked, err := s.revocations.IsSessionRevoked(legacy.Value)
-			if err != nil {
-				writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
-				return
-			}
-			if !revoked {
-				if err := s.revocations.RevokeSession(legacy.Value, legacyClaims.ExpiresAt.Time); err != nil {
+	if browser {
+		legacy, legacyErr := r.Cookie(legacyBrowserCookie)
+		if legacyErr == nil && legacy.Value != "" && legacy.Value != token {
+			legacyClaims, valid := parseSessionClaims(legacy.Value, s.jwtKey)
+			if valid && *legacyClaims.Pwd == s.pwdVersion.Load() {
+				revoked, err := s.revocations.IsSessionRevoked(legacy.Value)
+				if err != nil {
 					writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
 					return
 				}
+				if !revoked {
+					if err := s.revocations.RevokeSession(legacy.Value, legacyClaims.ExpiresAt.Time); err != nil {
+						writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+						return
+					}
+				}
 			}
 		}
-	}
-	if err := s.revocations.RevokeSession(cookie.Value, claims.ExpiresAt.Time); err != nil {
-		writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
-		return
-	}
-	clearBrowserSessionCookie(w, r)
-	if legacyErr == nil {
-		clearLegacyBrowserCookie(w, r)
+		if err := s.revocations.RevokeSession(token, claims.ExpiresAt.Time); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+			return
+		}
+		clearBrowserSessionCookie(w, r)
+		if legacyErr == nil {
+			clearLegacyBrowserCookie(w, r)
+		}
+	} else {
+		if err := s.revocations.RevokeSession(token, claims.ExpiresAt.Time); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+			return
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -668,10 +729,7 @@ func (s *Server) loadPasswordVersion() {
 		s.pwdState.Store(pwdUnreadable)
 		return
 	}
-	// Startup and explicit recovery use the database as the authority, including
-	// when repairing an unreadable in-memory version.
-	s.pwdVersion.Store(n)
-	s.pwdState.Store(pwdReady)
+	s.setPasswordVersion(n)
 }
 
 // checkSetupToken compares got with the active setup token in constant time.
@@ -748,18 +806,16 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 // token (this route is under /api/auth/* which requireAuth exempts, so the token
 // is validated here) AND the current password.
 func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
-	// /api/auth/* bypasses requireAuth. This authenticated state change must
-	// enforce the same cookie-origin rule here before reading or mutating state.
-	if cookieAuthenticated(r) && !sameOrigin(r) {
-		writeErr(w, 403, "cross-origin request refused: a cookie session can change state only from the console's own origin; send the token as Authorization: Bearer instead")
-		return
-	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
 	if !s.sessionOK(extractToken(r)) {
 		writeErr(w, 401, "Unauthorized")
+		return
+	}
+	if cookieAuthenticated(r) && !sameOrigin(r) {
+		writeErr(w, http.StatusForbidden, "cross-origin cookie mutation refused")
 		return
 	}
 	if wait := s.passwordChangeWait(r); wait > 0 {
@@ -843,10 +899,11 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	s.login(w, r, pg.GetAuthSnapshot)
 }
 
-// login is authLogin past the data-source check; getSnapshot is pg.GetAuthSnapshot,
-// a parameter so tests can run it without PostgreSQL. Every attempt counts
-// against the caller's IP (s.loginLimit, keyed by clientIP) and a successful
-// one clears it. There is no per-account lockout and no password length check here.
+// login is authLogin past the data-source check; getSnapshot is
+// pg.GetAuthSnapshot, a parameter so tests can run it without PostgreSQL. Every
+// attempt counts against the caller's IP (s.loginLimit, keyed by clientIP) and a
+// successful one clears it. There is no per-account lockout and no password
+// length check here.
 func (s *Server) login(w http.ResponseWriter, r *http.Request, getSnapshot func(string, string) (string, bool, int64, error)) {
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {

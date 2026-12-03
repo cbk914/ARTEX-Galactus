@@ -53,6 +53,9 @@ func workspacePathAllowed(realRoot, path string) bool {
 // wsResolveConfined maps a user-supplied relative path to a canonicalized path
 // inside the work dir, resolving symlinks in every component and rejecting any
 // traversal, broken symlink, symlink loop, or target that escapes s.m.dir.
+var wsBeforeIOHook func()    // test-only path-swap hook between validation and descriptor I/O
+var wsBeforeWriteHook func() // test-only path-swap hook for write handlers
+
 func (s *Server) wsResolveConfined(rel string) (confinedPath, bool) {
 	cp, err := resolveWithinRoot(s.m.dir, rel, true)
 	if err != nil {
@@ -68,6 +71,12 @@ func (s *Server) wsResolveConfined(rel string) (confinedPath, bool) {
 	if !workspacePathAllowed(cp.realRoot, cp.entryPath) || !workspacePathAllowed(cp.realRoot, cp.realPath) || workspacePathDenied(cp.realRoot, cp.realPath) {
 		return confinedPath{}, false
 	}
+	if wsBeforeIOHook != nil {
+		wsBeforeIOHook()
+	}
+	if wsBeforeWriteHook != nil {
+		wsBeforeWriteHook()
+	}
 	return cp, true
 }
 
@@ -75,7 +84,7 @@ func (s *Server) wsResolveConfined(rel string) (confinedPath, bool) {
 // that the workspace file manager must not expose. traffic/_ca holds the
 // capture proxy CA private key; traffic/_index holds the SQLite exchange index;
 // traffic/_blobs holds the captured bodies the index refers to by hash.
-var workspaceDeniedPrefixes = []string{"traffic/_ca", "traffic/_index", "traffic/_blobs", "operator-evidence", privateTaskUploadsDir}
+var workspaceDeniedPrefixes = []string{"traffic/_ca", "traffic/_index", "traffic/_blobs", "archives", "operator-evidence", privateTaskUploadsDir}
 
 // workspacePathDenied reports whether realPath lands in a platform-internal
 // subtree. It compares the canonicalized path relative to the real root, so a
@@ -324,6 +333,31 @@ func (s *Server) wsWrite(w http.ResponseWriter, r *http.Request) {
 // POST /api/workspace/mkdir  {path}
 func mkdirWorkspaceResolved(cp confinedPath) error {
 	root, rel, err := openWorkspaceRoot(cp)
+	if os.IsNotExist(err) {
+		// A fresh data directory may not yet have its workspace namespace.
+		// Create that first component through the data-root descriptor, then
+		// re-open and verify it through openWorkspaceRoot.
+		rootDir, openErr := os.OpenRoot(cp.realRoot)
+		if openErr != nil {
+			return openErr
+		}
+		relEntry, relErr := filepath.Rel(cp.realRoot, cp.entryPath)
+		if relErr != nil || relEntry == "." || relEntry == ".." || strings.HasPrefix(relEntry, ".."+string(filepath.Separator)) || filepath.IsAbs(relEntry) {
+			rootDir.Close()
+			return errPathEscape
+		}
+		first := strings.SplitN(relEntry, string(filepath.Separator), 2)[0]
+		if !workspacePathAllowed(cp.realRoot, filepath.Join(cp.realRoot, first)) {
+			rootDir.Close()
+			return errPathEscape
+		}
+		makeErr := rootDir.Mkdir(first, 0o755)
+		rootDir.Close()
+		if makeErr != nil && !os.IsExist(makeErr) {
+			return makeErr
+		}
+		root, rel, err = openWorkspaceRoot(cp)
+	}
 	if err != nil {
 		return err
 	}
