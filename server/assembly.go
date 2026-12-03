@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -416,12 +417,7 @@ func withoutHostShellSessions(tools []actool.CoreTool) []actool.CoreTool {
 }
 
 func contains(ss []string, v string) bool {
-	for _, s := range ss {
-		if s == v {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(ss, v)
 }
 
 // buildDomainReg builds a name→CoreTool registry from a server-level ToolSet

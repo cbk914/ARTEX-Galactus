@@ -15,6 +15,14 @@ export const auth = {
   },
 };
 
+// A rejected cookie cannot be cleared from JavaScript; the server owns it.
+// A session check on the login page handles any expired cookie.
+export function clearSession(): void {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
+  window.location.href = "/login";
+}
+
 // Older consoles wrote a JWT to localStorage. Remove that copy before any
 // session check; a valid token can be exchanged once for a server-owned cookie.
 let migration: Promise<void> | null = null;

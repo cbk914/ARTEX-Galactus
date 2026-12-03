@@ -324,3 +324,9 @@ The advisory changes in `a42a6284` remain defense in depth. The additional inter
 The `ARTEX_LLM_NO_PROXY` setting from `2930ce12` is captured before environment scrubbing and now also applies to saved and temporary LLM profiles. Restrict its value to exact local model destinations where possible; wildcard and suffix patterns can permit much broader direct egress.
 
 The fork's browser-token changes were reconciled to retain server-owned HttpOnly `artex_session` cookies, CSRF checks and the one-time legacy session migration. The old lineage converter was removed because its migration-15/18 assumptions conflict with this merged chain. The source merge does not authorize an operational database migration or deployment.
+
+## Official main reconciliation (2026-12-03)
+
+Official `origin/main` at `c03939c1` was reconciled in the local `codex/fork-reconcile-20261203` branch. Its agent work-directory prompt fix now names `/workspace/<run>` in required sandbox mode; a dedicated Docker end-to-end test confirmed that `pwd` in `/workspace/i1` and a relative artifact both resolve inside the intended intent directory. The general Docker containment test also passed. This does not reproduce the exact error on the operator's other laptop, whose log and deployment mode were unavailable.
+
+The merge preserves server-owned HttpOnly browser sessions and registers Galactus routes under the official permission table. It appends the official proxy-pool and user-store SQL as migrations 0033 and 0034 to avoid duplicate versions. A disposable PostgreSQL 16 database passed the fresh migration and storage tests. This is source and disposable-test evidence only; it is not an operational database migration or deployment acceptance.
