@@ -19,6 +19,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -194,6 +195,9 @@ func (s *Server) archiveTask(ctx context.Context, job *pgdb.TaskArchive) (runErr
 		return pgdb.ErrTaskArchiveNotFound
 	}
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.releaseTaskArchiveSandbox(taskID); err != nil {
 		return err
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "stage_files", 10)
@@ -401,6 +405,11 @@ func (s *Server) restoreTaskArchive(ctx context.Context, job *pgdb.TaskArchive) 
 	if snapshot.TaskID != job.TaskID || !pgdb.IsTaskArchiveFormatSupported(snapshot.FormatVersion) {
 		return pgdb.ErrTaskArchiveFormatMismatch
 	}
+	// Archives made by older versions may still have a worker mounted on the
+	// removed directory. Release it before installing the replacement workspace.
+	if err := s.releaseTaskArchiveSandbox(strconv.FormatInt(job.TaskID, 10)); err != nil {
+		return err
+	}
 	evidenceSnapshots, err := pgdb.ArchiveEvidenceSnapshots(&snapshot)
 	if err != nil {
 		return err
@@ -408,6 +417,25 @@ func (s *Server) restoreTaskArchive(ctx context.Context, job *pgdb.TaskArchive) 
 	return s.evidenceStore().WithInstalledSnapshots(ctx, evidenceSnapshots, filepath.Join(extracted, "evidence"), func() error {
 		return s.restoreTaskArchivePayload(ctx, job, &snapshot, extracted)
 	})
+}
+
+// Kill stops commands but keeps the worker's bind/subPath mount and proxy alive.
+// Directory staging needs Delete to finish first; an uncertain cleanup must
+// leave the task files and archive package untouched so the job can be retried.
+func (s *Server) releaseTaskArchiveSandbox(taskID string) error {
+	if s.sandboxMode != sandbox.ModeRequired {
+		return nil
+	}
+	if s.sandboxClient == nil {
+		return fmt.Errorf("release task %s sandbox: %w", taskID, sandbox.ErrRunnerUnavailable)
+	}
+	// Kubernetes cleanup waits for both worker and proxy Pod deletion.
+	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Minute)
+	defer cancel()
+	if _, err := s.sandboxClient.Delete(ctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+		return fmt.Errorf("release task %s sandbox: %w", taskID, err)
+	}
+	return nil
 }
 
 func (s *Server) restoreTaskArchivePayload(ctx context.Context, job *pgdb.TaskArchive, snapshot *pgdb.TaskArchiveSnapshot, extracted string) (runErr error) {

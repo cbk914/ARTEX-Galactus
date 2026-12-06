@@ -3,7 +3,7 @@
 # Without this the hook cannot find web/package.json, the pathspec does not
 # match, and `npm exec` falls back to downloading lint-staged from the
 # registry instead of using the installed one.
-cd web
+cd web || exit 1
 npm run generate:presets
 git add src/lib/preferences/theme.ts
 npm exec -- lint-staged

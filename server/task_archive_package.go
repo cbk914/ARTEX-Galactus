@@ -28,6 +28,11 @@ const (
 	archiveFileMode = 0o600
 )
 
+// taskArchiveBeforeOpenHook is an optional test hook invoked with the payload-relative
+// name of each regular file immediately before writeTaskArchivePackage opens it,
+// allowing deterministic TOCTOU regression tests (always nil in production).
+var taskArchiveBeforeOpenHook func(name string)
+
 type archiveFileMove struct {
 	Source   string `json:"source"`
 	Relative string `json:"relative"`
@@ -811,9 +816,13 @@ func writeTaskArchivePackageContext(ctx context.Context, path, payloadDir string
 	if err != nil {
 		return 0, 0, "", err
 	}
+	// Code running as the executor uid can keep a working directory inside the moved run
+	// directory and swap a directory for a symlink after it was listed. Walk and open
+	// through payloadRoot, anchored at the payload, so no lookup can leave it, and check
+	// that each opened file is the one the walk saw.
 	tarWriter := tar.NewWriter(encoder)
 	var entries int
-	walkErr := fs.WalkDir(payloadRoot.FS(), ".", func(relative string, entry fs.DirEntry, walkErr error) error {
+	walkErr := walkTaskArchiveRoot(payloadRoot, ".", func(relative string, entry fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -850,7 +859,10 @@ func writeTaskArchivePackageContext(ctx context.Context, path, payloadDir string
 			return nil
 		}
 		originalSize += info.Size()
-		input, err := openArchiveSource(payloadRoot, relative, info)
+		if taskArchiveBeforeOpenHook != nil {
+			taskArchiveBeforeOpenHook(relative)
+		}
+		input, err := openArchiveSource(payloadRoot, filepath.FromSlash(relative), info)
 		if err != nil {
 			return err
 		}
@@ -900,6 +912,39 @@ func writeTaskArchivePackageContext(ctx context.Context, path, payloadDir string
 	}
 	committed = true
 	return originalSize, compressedSize, checksum, nil
+}
+
+// walkTaskArchiveRoot walks dir inside root like fs.WalkDir, in lexical order, with
+// slash-separated names. It does not go through root.FS(), which refuses names that
+// are not valid UTF-8, so a run tree holding such a file can still be archived as
+// before. Entries come from ReadDir on a handle opened in root, so their FileInfo is
+// read relative to that handle, never through a path that could leave the root.
+func walkTaskArchiveRoot(root *os.Root, dir string, fn fs.WalkDirFunc) error {
+	handle, err := root.Open(filepath.FromSlash(dir))
+	if err != nil {
+		return fn(dir, nil, err)
+	}
+	entries, err := handle.ReadDir(-1)
+	_ = handle.Close()
+	if err != nil {
+		return fn(dir, nil, err)
+	}
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	for _, entry := range entries {
+		name := entry.Name()
+		if dir != "." {
+			name = dir + "/" + name
+		}
+		if err := fn(name, entry, nil); err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if err := walkTaskArchiveRoot(root, name, fn); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func extractTaskArchivePackage(path, expectedSHA, destination string) error {
