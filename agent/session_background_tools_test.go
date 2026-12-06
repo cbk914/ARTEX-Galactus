@@ -261,6 +261,59 @@ func TestHasShellTool(t *testing.T) {
 	}
 }
 
+// The campaign task broker cannot run with ARTEX_SANDBOX=required, so under it
+// SandboxRequired is false. A session whose Bash goes through the broker, bare
+// or behind the catalog override, must still not be offered Monitor and the
+// other background tools: they would run commands in the panel process.
+func TestTaskBrokerBashSessionsOfferNoBackgroundTaskTools(t *testing.T) {
+	requireSandboxOffForTest(t)
+	var bash actool.CoreTool
+	for _, tool := range actool.DefaultTools() {
+		if tool.Name() == "Bash" {
+			bash = tool
+		}
+	}
+	if bash == nil {
+		t.Fatal("Norma's default tools have no Bash")
+	}
+	broker := &brokerBashTool{CoreTool: bash}
+	for name, tool := range map[string]actool.CoreTool{
+		"bare":       broker,
+		"overridden": &overriddenTool{CoreTool: broker, desc: "d", schema: broker.InputSchema()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prov := &captureToolNamesProvider{}
+			s := newSession(agentcore.Options{Provider: prov, Tools: []actool.CoreTool{tool, dummyTool("Read")}, NonStreaming: true, WorkingDir: t.TempDir()})
+			defer s.Close()
+			for _, err := range s.Prompt(t.Context(), "hello") {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertNoBackgroundTaskTools(t, prov)
+			if !offeredTools(t, prov)["Bash"] {
+				t.Fatal("the broker Bash was not offered")
+			}
+		})
+	}
+}
+
+func TestHasTaskBrokerBash(t *testing.T) {
+	if hasTaskBrokerBash([]actool.CoreTool{dummyTool("Bash"), dummyTool("Read")}) {
+		t.Fatal("a host Bash was reported as the broker Bash")
+	}
+	broker := &brokerBashTool{CoreTool: dummyTool("Bash")}
+	if !hasTaskBrokerBash([]actool.CoreTool{broker}) {
+		t.Fatal("the broker Bash was not detected")
+	}
+	if !hasTaskBrokerBash([]actool.CoreTool{&overriddenTool{CoreTool: broker}}) {
+		t.Fatal("the broker Bash behind the catalog override was not detected")
+	}
+	if hasTaskBrokerBash([]actool.CoreTool{&sandboxBashTool{CoreTool: dummyTool("Bash")}}) {
+		t.Fatal("the runner sandbox Bash was reported as the broker Bash")
+	}
+}
+
 // With the sandbox off, an agent whose interactive shell is on keeps the task
 // manager its PTY sessions live on, even when Bash is not bound to it.
 func TestInteractiveShellWithoutBashKeepsTaskManager(t *testing.T) {
