@@ -753,7 +753,7 @@
   "Delete this intent (reason required; soft or hard delete)": "Xóa ý định này (bắt buộc nêu lý do; xóa mềm hoặc xóa cứng)",
   "Delete this target": "Xóa mục tiêu này",
   "Delete this vulnerability?": "Xóa lỗ hổng này?",
-  "Delete uploaded files, command output, and other artifacts in the task's working directory.": "Xóa các tệp đã tải lên, kết quả đầu ra của lệnh và các tạo tác khác trong thư mục làm việc của tác vụ.",
+  "Delete uploaded files, command output, and other artifacts in the task's working directory, plus the agents' conversation transcripts.": "Xóa các tệp đã tải lên, kết quả đầu ra của lệnh và các tạo tác khác trong thư mục làm việc của tác vụ, cùng với bản ghi hội thoại của các tác tử.",
   "Delete vulnerability": "Xóa lỗ hổng",
   "Delete Worker #{id}?": "Xóa Worker #{id}?",
   "delete_metadata": "delete_metadata",

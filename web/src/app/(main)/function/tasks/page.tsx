@@ -2173,7 +2173,9 @@ function DeleteOptionFields({
           <FieldContent>
             <FieldLabel htmlFor={`delete-files-${idPrefix}`}>{t("Task files")}</FieldLabel>
             <FieldDescription>
-              {t("Delete uploaded files, command output, and other artifacts in the task's working directory.")}
+              {t(
+                "Delete uploaded files, command output, and other artifacts in the task's working directory, plus the agents' conversation transcripts.",
+              )}
             </FieldDescription>
           </FieldContent>
         </Field>

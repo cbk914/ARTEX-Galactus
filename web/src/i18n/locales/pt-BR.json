@@ -753,7 +753,7 @@
   "Delete this intent (reason required; soft or hard delete)": "Excluir esta intenção (motivo obrigatório; exclusão suave ou permanente)",
   "Delete this target": "Excluir este alvo",
   "Delete this vulnerability?": "Excluir esta vulnerabilidade?",
-  "Delete uploaded files, command output, and other artifacts in the task's working directory.": "Exclui arquivos enviados, saídas de comandos e outros artefatos no diretório de trabalho da tarefa.",
+  "Delete uploaded files, command output, and other artifacts in the task's working directory, plus the agents' conversation transcripts.": "Exclui arquivos enviados, saídas de comandos e outros artefatos no diretório de trabalho da tarefa, além das transcrições das conversas dos agentes.",
   "Delete vulnerability": "Excluir vulnerabilidade",
   "Delete Worker #{id}?": "Excluir trabalhador #{id}?",
   "delete_metadata": "delete_metadata",

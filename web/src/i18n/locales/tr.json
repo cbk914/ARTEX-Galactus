@@ -753,7 +753,7 @@
   "Delete this intent (reason required; soft or hard delete)": "Bu niyeti sil (neden zorunlu; yumuşak veya kalıcı silme)",
   "Delete this target": "Bu hedefi sil",
   "Delete this vulnerability?": "Bu zafiyet silinsin mi?",
-  "Delete uploaded files, command output, and other artifacts in the task's working directory.": "Görevin çalışma dizinindeki yüklenen dosyaları, komut çıktılarını ve diğer yapıtları siler.",
+  "Delete uploaded files, command output, and other artifacts in the task's working directory, plus the agents' conversation transcripts.": "Görevin çalışma dizinindeki yüklenen dosyaları, komut çıktılarını ve diğer yapıtları, ayrıca ajanların konuşma dökümlerini siler.",
   "Delete vulnerability": "Zafiyeti sil",
   "Delete Worker #{id}?": "Çalışan #{id} silinsin mi?",
   "delete_metadata": "üst veriler siliniyor",

@@ -753,7 +753,7 @@
   "Delete this intent (reason required; soft or hard delete)": "删除该意图（需填写原因，可选假删除/真删除）",
   "Delete this target": "删除该目标",
   "Delete this vulnerability?": "确认删除该漏洞？",
-  "Delete uploaded files, command output, and other artifacts in the task's working directory.": "删除该任务工作目录中的上传文件、命令输出和其他产物。",
+  "Delete uploaded files, command output, and other artifacts in the task's working directory, plus the agents' conversation transcripts.": "删除该任务工作目录中的上传文件、命令输出和其他产物，以及智能体的对话记录。",
   "Delete vulnerability": "删除漏洞",
   "Delete Worker #{id}?": "删除执行器 #{id}？",
   "delete_metadata": "delete_metadata",

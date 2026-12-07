@@ -751,7 +751,7 @@
   "Delete this intent (reason required; soft or hard delete)": "Supprimer cette intention (motif requis ; suppression logique ou définitive)",
   "Delete this target": "Supprimer cette cible",
   "Delete this vulnerability?": "Supprimer cette vulnérabilité ?",
-  "Delete uploaded files, command output, and other artifacts in the task's working directory.": "Supprimer les fichiers téléversés, les sorties de commandes et les autres artefacts du répertoire de travail de la tâche.",
+  "Delete uploaded files, command output, and other artifacts in the task's working directory, plus the agents' conversation transcripts.": "Supprimer les fichiers téléversés, les sorties de commandes et les autres artefacts du répertoire de travail de la tâche, ainsi que les transcriptions des conversations des agents.",
   "Delete vulnerability": "Supprimer la vulnérabilité",
   "Delete Worker #{id}?": "Supprimer le worker #{id} ?",
   "delete_metadata": "delete_metadata",
