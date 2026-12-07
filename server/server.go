@@ -1266,8 +1266,8 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"ok": true, "service": "artex", "version": BuildVersion, "build": currentBuildInfo(BuildVersion, BuildCommit)}
 	// The web UI shows a banner on every page for a degraded isolation (isolation.go).
-	if s.isolation.Mode != "" {
-		out["isolation"] = s.isolation
+	if st := s.isolationStatus(); st.Mode != "" {
+		out["isolation"] = st
 	}
 	// Opt-in only (ARTEX_UPDATE_CHECK); off, this returns "" without any request.
 	if latest := updates.newerVersion(r.Context(), time.Now(), BuildVersion); latest != "" {

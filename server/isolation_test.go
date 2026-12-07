@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // captureLog collects what the standard logger writes while fn runs.
@@ -101,6 +103,43 @@ func TestHealthReportsIsolation(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Isolation == nil ||
 		body.Isolation.Mode != IsolationDegraded || body.Isolation.Reason != "the server is not root" {
 		t.Fatalf("signed in: %s, want the degraded status", w.Body.String())
+	}
+}
+
+// The campaign boundary follows the sandbox mode: with ARTEX_SANDBOX=required
+// every task runs in its own worker, so the console must not warn that
+// campaigns share an executor; in any other mode it still must.
+func TestHealthCampaignBoundaryFollowsSandboxMode(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	tok, err := signJWT(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		mode, startup, want string
+	}{
+		{sandbox.ModeRequired, IsolationIsolated, CampaignBoundaryPerTask},
+		{sandbox.ModeRequired, "", CampaignBoundaryPerTask},
+		{sandbox.ModeOff, IsolationIsolated, CampaignBoundaryShared},
+		{"", IsolationDegraded, CampaignBoundaryShared},
+	} {
+		s := &Server{jwtKey: key, sandboxMode: tc.mode}
+		if tc.startup != "" {
+			WithIsolationStatus(IsolationStatus{Mode: tc.startup, CampaignBoundary: CampaignBoundaryShared})(s)
+		}
+		r := httptest.NewRequest("GET", "/api/health", nil)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		s.health(w, r)
+		var body struct {
+			Isolation *IsolationStatus `json:"isolation"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Isolation == nil || body.Isolation.CampaignBoundary != tc.want {
+			t.Fatalf("sandbox %q startup %q: %s, want campaign boundary %q", tc.mode, tc.startup, w.Body.String(), tc.want)
+		}
+		if tc.startup != "" && body.Isolation.Mode != tc.startup {
+			t.Fatalf("sandbox %q: isolation mode %q, want the startup mode %q kept", tc.mode, body.Isolation.Mode, tc.startup)
+		}
 	}
 }
 

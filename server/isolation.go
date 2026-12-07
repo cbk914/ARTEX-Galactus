@@ -5,6 +5,8 @@ import (
 	"log"
 	"os"
 	"strings"
+
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // Startup self-test of agent isolation. Before the stores open, the server checks
@@ -51,14 +53,37 @@ const (
 // a claim of isolation: it names the limitation so the console can show it.
 const CampaignBoundaryShared = "shared"
 
+// CampaignBoundaryPerTask is the boundary the server reports with
+// ARTEX_SANDBOX=required: the panel runs no agent process itself, and every
+// task's commands run in its own worker container (own HOME and /tmp, only its
+// task directory mounted, its own internal network and egress proxy). A task
+// is refused while the runner is unavailable, never moved to a shared
+// executor. docs/SANDBOX.md and scripts/acceptance/sandbox_isolation.py hold
+// the boundary and its acceptance checks.
+const CampaignBoundaryPerTask = "per_task"
+
 // IsolationStatus is the agent isolation the server runs with.
 type IsolationStatus struct {
 	Mode string `json:"mode"`
 	// CampaignBoundary names the campaign isolation boundary the server runs with.
-	// "shared" means every campaign still shares the executor identity and HOME.
+	// "shared" means every campaign still shares the executor identity and HOME;
+	// "per_task" means every task runs in its own sandbox worker.
 	CampaignBoundary string `json:"campaign_boundary,omitempty"`
 	// Reason is the self-test failure of a degraded start.
 	Reason string `json:"reason,omitempty"`
+}
+
+// isolationStatus is the status GET /api/health reports: the startup result,
+// with the campaign boundary of the sandbox mode the server runs in.
+func (s *Server) isolationStatus() IsolationStatus {
+	st := s.isolation
+	if s.sandboxMode == sandbox.ModeRequired {
+		st.CampaignBoundary = CampaignBoundaryPerTask
+		if st.Mode == "" {
+			st.Mode = IsolationIsolated
+		}
+	}
+	return st
 }
 
 // WithIsolationStatus records the result of EnforceIsolation for GET /api/health.
