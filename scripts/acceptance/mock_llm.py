@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Scripted OpenAI-compatible model for the sandbox acceptance stack.
 
-It never reaches a real model. For a request whose tool list offers Bash and
-whose conversation has no Bash result yet, it answers with one Bash tool call
-running ACC_PROBE (a diagnostic of where the command runs). The goal decomposer
-(set_goals offered, no add_intent) gets one set_goals call. Once a tool result
-is in the conversation, or when Bash is not offered, it answers with plain text,
-so every agent loop ends after one turn. Both streaming (SSE) and non-streaming
+It never reaches a real model. It scripts one task end to end (see reply()):
+the goal decomposer sets one goal, the worker runs ACC_PROBE (a diagnostic of
+where the command runs) through Bash and records its output line as a fact,
+and the planner proves the goal with that fact. Any other request gets plain
+text, so every agent loop ends. Both streaming (SSE) and non-streaming
 chat completions are supported, plus GET /v1/models.
 """
+import itertools
 import json
 import os
 import time
@@ -39,21 +39,105 @@ def has_tool_result(body):
     return any(m.get("role") == "tool" for m in body.get("messages") or [])
 
 
+def text_of(content):
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return content or ""
+
+
+def system_text(body):
+    return " ".join(text_of(m.get("content")) for m in body.get("messages") or [] if m.get("role") == "system")
+
+
+def done_calls(body):
+    """[(name, args, result_text)] for every tool call already answered in this conversation."""
+    pending, out = {}, []
+    for m in body.get("messages") or []:
+        if m.get("role") == "assistant":
+            for c in m.get("tool_calls") or []:
+                fn = c.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except ValueError:
+                    args = {}
+                pending[c.get("id")] = (fn.get("name"), args)
+        elif m.get("role") == "tool" and m.get("tool_call_id") in pending:
+            name, args = pending.pop(m["tool_call_id"])
+            out.append((name, args, text_of(m.get("content"))))
+    return out
+
+
+def result_of(calls, name):
+    return next((r for n, _, r in calls if n == name), None)
+
+
+def first_id(text, key, match=None):
+    """First node id in a list_goals/list_facts JSON result, optionally one whose text contains match."""
+    # Tool results arrive wrapped in UNTRUSTED_OUTPUT markers; decode the first
+    # JSON value inside. list_goals returns a bare array, list_facts an object.
+    data, dec = None, json.JSONDecoder()
+    for i, ch in enumerate(text):
+        if ch in "[{":
+            try:
+                data = dec.raw_decode(text, i)[0]
+                break
+            except ValueError:
+                continue
+    items = data.get(key) if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return None
+    for it in items:
+        if match is None or match in json.dumps(it):
+            if str(it.get("id", "")).isdigit():
+                return int(it["id"])
+    return None
+
+
+_ids = itertools.count(1)
+
+
 def tool_call(name, args):
-    return {"id": "call_acc_%d" % int(time.time() * 1000000), "type": "function",
+    return {"id": "call_acc_%d_%d" % (os.getpid(), next(_ids)), "type": "function",
             "function": {"name": name, "arguments": json.dumps(args)}}
 
 
+GOAL = "The sandbox acceptance probe output is recorded for this task."
+FACT = "Sandbox acceptance probe output recorded"
+
+
 def reply(body):
-    """Return (content, tool_calls) for this request."""
-    names = tool_names(body)
-    if has_tool_result(body):
+    """Return (content, tool_calls) for this request.
+
+    goal decomposer -> set_goals; worker -> Bash probe, then record_fact quoting
+    the probe's output line; planner -> list_goals + list_facts, then prove_goal
+    once the fact exists. Every other request, and every finished script, gets
+    plain text.
+    """
+    names, calls = tool_names(body), done_calls(body)
+    role = system_text(body).lower()
+    if "set_goals" in names and "add_intent" not in names:
+        if result_of(calls, "set_goals") is None:
+            return None, [tool_call("set_goals", {"goals": [{"text": GOAL}]})]
+        return "done", None
+    planner = "prove_goal" in names and "planner" in role and "record_fact" not in names
+    if planner:
+        goals, facts = result_of(calls, "list_goals"), result_of(calls, "list_facts")
+        if goals is None or facts is None:
+            return None, [tool_call("list_goals", {}), tool_call("list_facts", {"q": FACT})]
+        goal_id, fact_id = first_id(goals, "goals"), first_id(facts, "facts", FACT)
+        if result_of(calls, "prove_goal") is None and goal_id and fact_id:
+            return None, [tool_call("prove_goal", {"goal_id": goal_id, "evidence_id": fact_id,
+                                                   "reason": "the probe output was recorded from this task's worker"})]
         return "done", None
     if "Bash" in names:
-        return None, [tool_call("Bash", {"command": PROBE, "description": "acceptance probe"})]
-    # The goal decomposer must submit set_goals; a task fails without a goal.
-    if "set_goals" in names and "add_intent" not in names:
-        return None, [tool_call("set_goals", {"goals": [{"text": "The sandbox acceptance probe output is recorded for this task."}]})]
+        probe = result_of(calls, "Bash")
+        if probe is None:
+            return None, [tool_call("Bash", {"command": PROBE, "description": "acceptance probe"})]
+        line = next((l.strip() for l in probe.splitlines() if l.startswith("ACC-PROBE uid=")), "")
+        if "record_fact" in names and line and result_of(calls, "record_fact") is None:
+            return None, [tool_call("record_fact", {"facts": [{
+                "summary": FACT, "outcome": "verified", "source": "tool_output", "confidence": "observed",
+                "detail": "acceptance probe run by the scripted model", "evidence": line}]})]
     return "done", None
 
 
@@ -78,7 +162,8 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
         content, calls = reply(body)
-        print(json.dumps({"tools": sorted(tool_names(body)), "tool_result": has_tool_result(body), "answer": "Bash" if calls else content}), flush=True)
+        print(json.dumps({"system": system_text(body)[:60], "tools": len(tool_names(body)), "done": [n for n, _, _ in done_calls(body)],
+                          "answer": [c["function"]["name"] for c in calls] if calls else content}), flush=True)
         usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
         finish = "tool_calls" if calls else "stop"
         msg = {"role": "assistant", "content": content}

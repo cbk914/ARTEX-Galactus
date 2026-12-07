@@ -8,7 +8,7 @@ deployment.
 | File | What it does |
 |---|---|
 | `sandbox_isolation.py` | Drives `artex-runner`'s API the way the panel does: two tasks with different network scopes, concurrently, with checks on identity, privileges, secrets, filesystem, HOME, `/tmp`, processes, egress and teardown. Exits 0 only when every check passes. |
-| `mock_llm.py` | Scripted OpenAI-compatible model. It answers the goal decomposer with one `set_goals` call, answers any agent that offers `Bash` with one probe command (`ACC-PROBE` … `ACC-DONE`), and ends every loop after the tool result. It logs one JSON line per request. |
+| `mock_llm.py` | Scripted OpenAI-compatible model that drives one task end to end: the goal decomposer sets one goal, the worker runs one probe command (`ACC-PROBE` … `ACC-DONE`) through `Bash` and records its output line as a `tool_output` fact, and the planner proves the goal with that fact (`list_goals`, `list_facts`, `prove_goal`). It logs one JSON line per request. |
 | `docker-compose.acceptance.yml` | Overlay that adds the mock (`acc-mock`) and points the panel at it. |
 
 ## Use a separate Docker engine
@@ -57,10 +57,11 @@ even the allowed name.
    and `artex-egress-<id>`. Its transcript (`data/transcripts/exp<id>-worker-*.jsonl`)
    must show the probe running as uid 10001 in `/workspace/i<n>`, with no
    `/app`, no keys, only its own run directory, `ACC-ENV=0` and the unapproved
-   request denied (`403`).
+   request denied (`403`). The worker records one fact with
+   `recorded_activity` provenance, the planner logs "judged all goals met"
+   and the task ends `done`.
 4. Create a standalone conversation (`POST /api/conversations` with an agent
    key such as `pentest`) and send a message. Its Bash call must be refused
    ("no sandbox execution context"), and no new worker may appear.
-
-The planner then reports "no dispatchable progress" for each task, because
-the mock never adds intents. That is expected.
+5. Delete the tasks (`DELETE /api/tasks/<id>`): their worker and egress-proxy
+   containers must be gone.
