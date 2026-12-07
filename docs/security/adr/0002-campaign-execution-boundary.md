@@ -1,6 +1,10 @@
 # ADR 0002: Campaign execution boundary
 
-Status: proposed, with a host-side lifecycle prototype and conditional task-tool and attachment routing. The controller is not installed at startup; no operational migration or deployment has occurred.
+Status: accepted for `ARTEX_SANDBOX=required` (2026-12-07): the upstream per-task runner worker is the campaign execution boundary; see "Required-mode boundary" below. The fork's broker-based controller described in the rest of this ADR stays an experimental prototype, is not installed at startup and is mutually exclusive with required mode. No operational migration or deployment has occurred.
+
+## Required-mode boundary (2026-12-07)
+
+With `ARTEX_SANDBOX=required`, every task's commands run in its own `artex-worker-<id>` container: UID 10001, read-only root filesystem, all capabilities dropped, `no_new_privs`, a private tmpfs HOME and `/tmp`, only that task's workspace mounted, and no panel data, keys, Docker socket or control-plane secrets. Standalone conversations have no execution context and refuse Bash. This removes the shared identity, HOME and writable run-directory exposure described below for agent commands, and `/api/health` reports `campaign_boundary: per_task` only in this mode. Two-campaign acceptance evidence is in `docs/security/REMEDIATION-STATE.md` ("Required-mode acceptance") and `scripts/acceptance/`. The exposure below still applies to every other mode.
 
 ## Decision context
 

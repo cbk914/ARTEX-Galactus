@@ -1,6 +1,10 @@
 # ADR 0003: Campaign network authorization boundary
 
-Status: proposed, with a staged decision ledger, independent policy evaluator, campaign-bound TCP CONNECT transport and Linux Unix-socket ingress. No ARTEX execution path uses the gateway; no network enforcement change or deployment has occurred.
+Status: accepted for `ARTEX_SANDBOX=required` (2026-12-07): each task's worker sits on its own internal network whose only exit is that task's egress proxy (scope allowlist, DNS pinning, private and infrastructure ranges denied); see "Required-mode enforcement" below. The fork's staged gateway described in the rest of this ADR is not used by any execution path; no deployment has occurred.
+
+## Required-mode enforcement (2026-12-07)
+
+On a disposable stack, two concurrent tasks each reached only their own approved destination; the other task's destination and an unapproved one were denied, a request that bypassed the proxy had no route, direct DNS and UDP failed, and metadata, loopback, the Docker gateway, PostgreSQL, the panel and the runner were unreachable through or around the proxy. Evidence: `docs/security/REMEDIATION-STATE.md` ("Required-mode acceptance"), `scripts/acceptance/sandbox_isolation.py`. The proxy authorizes by the task's scope at exec time; the per-decision ledger and audit sink proposed below are not part of that path.
 
 ## Evidence and constraint
 
