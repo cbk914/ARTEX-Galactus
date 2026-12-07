@@ -1,0 +1,20 @@
+# Acceptance overlay for a DISPOSABLE stack only (see scripts/acceptance/README.md).
+# Adds a scripted model server and points the panel at it; never use it on a
+# deployment: it replaces the configured LLM.
+services:
+  acc-mock:
+    image: artex:local
+    entrypoint: ["python3", "-I", "/acc/mock_llm.py"]
+    volumes:
+      - ./scripts/acceptance:/acc:ro
+    networks:
+      - default
+  artex:
+    depends_on:
+      - acc-mock
+    environment:
+      ARTEX_LLM_PROVIDER: openai
+      ARTEX_LLM_BASE_URL: http://acc-mock:9000/v1
+      ARTEX_LLM_MODEL: mock-model
+      OPENAI_API_KEY: acc-dummy-key
+      ARTEX_LLM_PRIVATE_ENDPOINTS: acc-mock:9000
