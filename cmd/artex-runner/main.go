@@ -59,7 +59,11 @@ func buildBackend() (sandbox.Backend, error) {
 		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
 			sock = strings.TrimPrefix(dh, "unix://")
 		}
-		log.Printf("[runner] backend=docker socket=%s", sock)
+		instance := strings.TrimSpace(os.Getenv(sandbox.EnvRunnerInstance))
+		if err := sandbox.ValidateRunnerInstance(instance); err != nil {
+			return nil, fmt.Errorf("invalid %s: %w", sandbox.EnvRunnerInstance, err)
+		}
+		log.Printf("[runner] backend=docker socket=%s instance=%q", sock, instance)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			SocketPath:        sock,
 			WorkerImage:       workerImage,
@@ -71,8 +75,12 @@ func buildBackend() (sandbox.Backend, error) {
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
+			Instance:          instance,
 		}), nil
 	case sandbox.BackendKubernetes:
+		if strings.TrimSpace(os.Getenv(sandbox.EnvRunnerInstance)) != "" {
+			return nil, fmt.Errorf("%s is supported only by the docker backend", sandbox.EnvRunnerInstance)
+		}
 		cfg, err := sandbox.KubeConfigFromEnv()
 		if err != nil {
 			return nil, err

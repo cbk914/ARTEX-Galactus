@@ -22,6 +22,9 @@ const (
 	EnvTaskNetPrefix = "ARTEX_TASK_NET_PREFIX"
 	EnvEgressNet     = "ARTEX_EGRESS_NET"
 	EnvRunnerBackend = "ARTEX_RUNNER_BACKEND"
+	// EnvRunnerInstance names one runner among several that share a Docker
+	// engine. See DockerConfig.Instance.
+	EnvRunnerInstance = "ARTEX_RUNNER_INSTANCE"
 
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"
@@ -46,6 +49,10 @@ const (
 	LabelTask      = "artex.task"
 	LabelComponent = "artex.component"
 	LabelManagedBy = "artex.managed_by"
+	// LabelInstance carries DockerConfig.Instance on every container and task
+	// network a named runner creates. A runner without an instance never
+	// carries it.
+	LabelInstance = "artex.runner_instance"
 
 	ComponentWorker = "worker"
 	ComponentProxy  = "egress-proxy"

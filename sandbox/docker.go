@@ -41,6 +41,59 @@ type DockerConfig struct {
 	// upstream, per-request DNS overhead can exceed the egress proxy's
 	// resolve budget; explicit servers keep it low.
 	TaskDNS []string
+	// Instance separates runners that share one Docker engine, such as a test
+	// stack next to a deployment. Every container and task network the runner
+	// creates carries it as LabelInstance and the container names include it,
+	// and Recover, name reclaim and task-network reuse accept only resources of
+	// the same instance. Empty is the single-runner default: its resources
+	// carry no instance label and it never adopts a resource that has one.
+	// Give each instance its own TaskNetPrefix and EgressNet as well.
+	Instance string
+}
+
+// ValidateRunnerInstance accepts an empty instance or 1-32 characters of
+// lowercase letters, digits and '-', starting with a letter or digit, so the
+// value is safe in container names and label filters.
+func ValidateRunnerInstance(instance string) error {
+	if instance == "" {
+		return nil
+	}
+	if len(instance) > 32 {
+		return fmt.Errorf("runner instance %q is longer than 32 characters", instance)
+	}
+	for i, r := range instance {
+		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || (r == '-' && i > 0)
+		if !ok {
+			return fmt.Errorf("runner instance %q: use lowercase letters, digits and '-', starting with a letter or digit", instance)
+		}
+	}
+	return nil
+}
+
+// ownsInstance reports whether labels belong to this runner's instance: the
+// same LabelInstance value, or no label at all for the default runner.
+func (b *DockerBackend) ownsInstance(labels map[string]string) bool {
+	return labels[LabelInstance] == b.cfg.Instance
+}
+
+// runnerLabels returns the labels every runner-created resource carries.
+func (b *DockerBackend) runnerLabels(extra map[string]string) map[string]string {
+	labels := map[string]string{LabelManagedBy: ManagedByRunner}
+	if b.cfg.Instance != "" {
+		labels[LabelInstance] = b.cfg.Instance
+	}
+	for k, v := range extra {
+		labels[k] = v
+	}
+	return labels
+}
+
+// containerName names a task's worker or proxy; a named instance adds its name.
+func (b *DockerBackend) containerName(kind, taskID string) string {
+	if b.cfg.Instance != "" {
+		return "artex-" + b.cfg.Instance + "-" + kind + "-" + taskID
+	}
+	return "artex-" + kind + "-" + taskID
 }
 
 type taskContainers struct {
@@ -189,7 +242,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	var proxies []string
 	b.mu.Lock()
 	for _, c := range list {
-		if c.Labels[LabelManagedBy] != ManagedByRunner {
+		if c.Labels[LabelManagedBy] != ManagedByRunner || !b.ownsInstance(c.Labels) {
 			continue
 		}
 		tid := c.Labels[LabelTask]
@@ -241,14 +294,14 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 			return fmt.Errorf("existing network %s is not internal=true (refusing to attach worker)", name)
 		}
 		if taskID != "" {
-			if existing.Labels[LabelManagedBy] != ManagedByRunner || existing.Labels[LabelTask] != taskID {
+			if existing.Labels[LabelManagedBy] != ManagedByRunner || existing.Labels[LabelTask] != taskID || !b.ownsInstance(existing.Labels) {
 				return fmt.Errorf("existing task network %s has untrusted labels %v (refusing to attach worker)", name, existing.Labels)
 			}
 		}
 		return nil
 	}
 	resp.Body.Close()
-	labels := map[string]string{LabelManagedBy: ManagedByRunner}
+	labels := b.runnerLabels(nil)
 	if taskID != "" {
 		labels[LabelTask] = taskID
 	}
@@ -515,7 +568,7 @@ func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		return "", fmt.Errorf("decode conflicting container %s: %w", name, err)
 	}
-	if info.Config.Labels[LabelManagedBy] != ManagedByRunner {
+	if info.Config.Labels[LabelManagedBy] != ManagedByRunner || !b.ownsInstance(info.Config.Labels) {
 		return "", fmt.Errorf("%w (labels %v)", errForeignNameHolder, info.Config.Labels)
 	}
 	// A runner-managed holder for a different task or component belongs to
@@ -651,8 +704,8 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 
 	netName := b.cfg.TaskNetPrefix + taskID
 	tc.netName = netName
-	proxyName := "artex-egress-" + taskID
-	workerName := "artex-worker-" + taskID
+	proxyName := b.containerName("egress", taskID)
+	workerName := b.containerName("worker", taskID)
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs)
 
 	if tc.scopeHash == sh {
@@ -715,11 +768,10 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
 				"ARTEX_NEVER_CIDRS=" + never,
 			},
-			"Labels": map[string]string{
+			"Labels": b.runnerLabels(map[string]string{
 				LabelTask:      taskID,
 				LabelComponent: ComponentProxy,
-				LabelManagedBy: ManagedByRunner,
-			},
+			}),
 			"HostConfig": map[string]any{
 				"ReadonlyRootfs": true,
 				"CapDrop":        []string{"ALL"},
@@ -786,11 +838,10 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"all_proxy=" + socksURL,
 				"no_proxy=localhost,127.0.0.1",
 			},
-			"Labels": map[string]string{
+			"Labels": b.runnerLabels(map[string]string{
 				LabelTask:      taskID,
 				LabelComponent: ComponentWorker,
-				LabelManagedBy: ManagedByRunner,
-			},
+			}),
 			"HostConfig": map[string]any{
 				"ReadonlyRootfs": true,
 				"CapDrop":        []string{"ALL"},

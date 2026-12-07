@@ -67,6 +67,25 @@ docker compose -f docker-compose.ghcr.yml up -d
 `docker-compose.sandbox.yml` is kept as a compatibility overlay; it is no longer
 required.
 
+## Several runners on one Docker engine
+
+A runner adopts, on startup, the worker and egress-proxy containers it finds by
+label, and removes the old egress proxies so the next command recreates them.
+Without a way to tell runners apart, a second runner on the same engine (a test
+stack next to a deployment) would adopt the first runner's workers and remove
+its proxies.
+
+Set `ARTEX_RUNNER_INSTANCE` (1-32 lowercase letters, digits and `-`) on every
+runner but one. A named runner labels each container and task network with
+`artex.runner_instance=<name>`, names its containers
+`artex-<name>-worker-<id>` and `artex-<name>-egress-<id>`, and adopts, reclaims
+or reuses only resources carrying its own name. The default runner, with the
+variable unset, keeps its current names and never touches a resource that
+carries an instance label. Give each instance its own `ARTEX_TASK_NET_PREFIX`
+and `ARTEX_EGRESS_NET` too, and its own task workspace and image tags. The
+setting is supported by the Docker backend only; the Kubernetes backend refuses
+it.
+
 ## Breaking change: `ARTEX_SANDBOX=required` by default
 
 Starting with this release, `ARTEX_SANDBOX` defaults to **`required`**. If
