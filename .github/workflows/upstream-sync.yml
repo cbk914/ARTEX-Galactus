@@ -1,0 +1,132 @@
+# Daily sync of the community repository (BaaRai/ARTEX) into this fork.
+#
+# The job points the branch sync/upstream at upstream main and keeps one pull
+# request from it into main. A trial merge decides how the pull request looks:
+#   - clean: ready for review; ci.yml tests the merge result on the PR;
+#   - conflicts: draft, listing the conflicting files, to resolve by hand
+#     (merge upstream/main into a local main, then push or update the PR).
+# It never pushes to main and never merges the pull request.
+#
+# Merge the pull request with "Create a merge commit". A squash or rebase merge
+# drops upstream's history, and every later sync then conflicts again.
+#
+# Setup: a repository secret UPSTREAM_SYNC_TOKEN holding a fine-grained token for
+# this repository with Contents, Pull requests and Workflows set to read and
+# write. GITHUB_TOKEN cannot push upstream's changes to .github/workflows/, and
+# a pull request it opens does not start CI.
+name: upstream-sync
+
+on:
+  schedule:
+    - cron: "17 5 * * *" # daily, 05:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'cbk914/ARTEX-Galactus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UPSTREAM_REPO: BaaRai/ARTEX
+      UPSTREAM_BRANCH: main
+      BASE_BRANCH: main
+      SYNC_BRANCH: sync/upstream
+    steps:
+      - name: Check the token
+        env:
+          TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::The UPSTREAM_SYNC_TOKEN secret is not set (see the comment at the top of this workflow)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.BASE_BRANCH }}
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Trial merge
+        id: trial
+        run: |
+          up=$(git rev-parse "upstream/$UPSTREAM_BRANCH")
+          behind=$(git rev-list --count "HEAD..$up")
+          echo "upstream=$up" >> "$GITHUB_OUTPUT"
+          echo "behind=$behind" >> "$GITHUB_OUTPUT"
+          if [ "$behind" -eq 0 ]; then
+            echo "Up to date with ${UPSTREAM_REPO}@${up:0:8}."
+            exit 0
+          fi
+          if git merge --no-ff --no-commit "$up" >/dev/null 2>&1; then
+            echo "conflicts=" >> "$GITHUB_OUTPUT"
+          else
+            files=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
+            echo "conflicts=$files" >> "$GITHUB_OUTPUT"
+          fi
+          git merge --abort 2>/dev/null || git reset --hard -q HEAD
+
+      - name: Push the sync branch and update the pull request
+        if: steps.trial.outputs.behind != '0'
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+          UPSTREAM_SHA: ${{ steps.trial.outputs.upstream }}
+          BEHIND: ${{ steps.trial.outputs.behind }}
+          CONFLICTS: ${{ steps.trial.outputs.conflicts }}
+        run: |
+          git push --force origin "${UPSTREAM_SHA}:refs/heads/${SYNC_BRANCH}"
+
+          {
+            echo "Merges ${BEHIND} commits from [${UPSTREAM_REPO}](https://github.com/${UPSTREAM_REPO}) \`${UPSTREAM_BRANCH}\` (up to ${UPSTREAM_SHA:0:8}) into \`${BASE_BRANCH}\`."
+            echo
+            if [ -n "$CONFLICTS" ]; then
+              echo "**The merge conflicts.** Resolve it by hand:"
+              echo
+              for f in $CONFLICTS; do echo "- \`$f\`"; done
+              echo
+              echo '```sh'
+              echo "git fetch upstream && git switch ${BASE_BRANCH} && git merge upstream/${UPSTREAM_BRANCH}"
+              echo '```'
+              echo
+              echo "Pushing that merge to \`${BASE_BRANCH}\` closes this pull request as merged."
+            else
+              echo "The merge is clean. CI checks the merge result; review upstream's changes against the fork's own features before merging."
+            fi
+            echo
+            echo "Merge with **Create a merge commit**: a squash or rebase merge drops upstream's history and makes every later sync conflict."
+            echo
+            echo "<details><summary>Upstream commits</summary>"
+            echo
+            git log --no-merges --format='- %h %s' "HEAD..${UPSTREAM_SHA}" | head -200
+            echo
+            echo "</details>"
+          } > "$RUNNER_TEMP/body.md"
+
+          title="Sync ${UPSTREAM_REPO} ${UPSTREAM_BRANCH} (${UPSTREAM_SHA:0:8})"
+          pr=$(gh pr list --head "$SYNC_BRANCH" --base "$BASE_BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            draft=()
+            [ -n "$CONFLICTS" ] && draft=(--draft)
+            gh pr create --head "$SYNC_BRANCH" --base "$BASE_BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md" "${draft[@]}"
+          else
+            gh pr edit "$pr" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+            if [ -n "$CONFLICTS" ]; then
+              gh pr ready "$pr" --undo || true
+            else
+              gh pr ready "$pr" || true
+            fi
+          fi
