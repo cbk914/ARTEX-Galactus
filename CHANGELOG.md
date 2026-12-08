@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.8.0-galactus.1] - 2026-12-08
+
+First release of the ARTEX-Galactus fork: upstream ARTEX after 0.7.1, plus the fork's changes below. Images: `ghcr.io/cbk914/artex-galactus` and `ghcr.io/cbk914/artex-galactus-{runner,worker,egress-proxy}`.
+
 ### Galactus fork security and tooling
 
 - **Built-in approvals for artifacts that run code when used.** A target can plant files that execute when the agent only loads, checks out, imports or installs them; NebuSec's ArtexPot honeypots got code execution that way in 33 of 36 runs, while prompt injection got none. Five seeded `ask` rules (priority 75, denied after 30 minutes without an answer) now catch pickle-family loads (`pickle`, `joblib`, `shelve`, `torch.load`, `read_pickle`, `allow_pickle=True`, `yaml.unsafe_load`), `git-dumper` and GitTools checkouts, installs from an index, URL, archive, local tree or requirements file (and `npm --registry`), credential helpers and connection hooks from leaked configs (`credential_process`, `--kubeconfig`, `ProxyCommand`, `ssh -F`, git `credential.helper` / `core.fsmonitor`), and code loaded from a chosen path (`PYTHONPATH=`, `LD_PRELOAD=`, `sys.path.insert`, `ctypes.CDLL`, importing by path, running a `.pyc`). They match the whole tool input, a written script as well as a command, and a JSON escape before a word counts as a word start. See `docs/security/TRAP-BREAKER.md`.
