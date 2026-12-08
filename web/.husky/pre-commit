@@ -1,9 +1,8 @@
 # Git runs the hooks with the repository root as the working directory, but
 # every command below belongs to the web/ package: run them from there.
 # Without this the hook cannot find web/package.json, the pathspec does not
-# match, and `npm exec` falls back to downloading lint-staged from the
-# registry instead of using the installed one.
+# match, and `pnpm exec` cannot find the installed lint-staged.
 cd web || exit 1
-npm run generate:presets
+pnpm run generate:presets
 git add src/lib/preferences/theme.ts
-npm exec -- lint-staged
+pnpm exec lint-staged
