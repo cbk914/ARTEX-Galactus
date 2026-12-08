@@ -226,36 +226,41 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # pnpm comes first so setup-node can cache its store. The version is the
+      # exact one web/package.json pins in packageManager.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci
-      - run: npx biome ci .
-      - run: npx tsc --noEmit
-      - run: npm run test:polling
-      - run: npm run test:replay
-      - run: npm run test:upload
-      - run: npm run test:traffic-stream
-      - run: npm run test:sse
-      - run: npm run test:auth
-      - run: npm run test:tamper-hooks
-      - run: npm run test:i18n
-      - run: npm run test:navigation
-      - run: npm run test:chat-filter
-      - run: npm run test:bash
-      - run: npm run test:openai-compatible
-      - run: npm run test:reducers
-      - run: npm run test:scope-approval
-      - run: npm run test:task-egress-view
-      - run: npm run test:activity-merge
-      - run: npm run test:chat-mentions
-      - run: npm run test:format
-      - run: npm run test:http-href
-      - run: npm run test:markdown
-      - run: npm run test:scroll-to-bottom
-      - run: npm run build:static
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec biome ci .
+      - run: pnpm exec tsc --noEmit
+      - run: pnpm run test:polling
+      - run: pnpm run test:replay
+      - run: pnpm run test:upload
+      - run: pnpm run test:traffic-stream
+      - run: pnpm run test:sse
+      - run: pnpm run test:auth
+      - run: pnpm run test:tamper-hooks
+      - run: pnpm run test:i18n
+      - run: pnpm run test:navigation
+      - run: pnpm run test:chat-filter
+      - run: pnpm run test:bash
+      - run: pnpm run test:openai-compatible
+      - run: pnpm run test:reducers
+      - run: pnpm run test:scope-approval
+      - run: pnpm run test:task-egress-view
+      - run: pnpm run test:activity-merge
+      - run: pnpm run test:chat-mentions
+      - run: pnpm run test:format
+      - run: pnpm run test:http-href
+      - run: pnpm run test:markdown
+      - run: pnpm run test:scroll-to-bottom
+      - run: pnpm run build:static
 
   python:
     needs: changes

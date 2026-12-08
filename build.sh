@@ -16,7 +16,8 @@
 #   ARTEX_COMPRESS=off                UPX mode: off, auto, or required.
 #   ARTEX_UPX_ARGS="--best --lzma"    Arguments passed to UPX.
 #   ARTEX_SKIP_FRONTEND=1             Reuse server/webui/dist (for CI artifact builds).
-#   ARTEX_SKIP_NPM_CI=1               Skip npm ci while rebuilding the frontend.
+#   ARTEX_SKIP_WEB_INSTALL=1          Skip pnpm install while rebuilding the frontend
+#                                     (ARTEX_SKIP_NPM_CI=1 is the old name, still accepted).
 #   ARTEX_GOSUMDB=sum.golang.org      Go checksum database.
 set -euo pipefail
 
@@ -122,19 +123,29 @@ fi
 if [ "${ARTEX_SKIP_FRONTEND:-0}" = "1" ]; then
   [ -d server/webui/dist ] || die "ARTEX_SKIP_FRONTEND=1 but server/webui/dist does not exist"
 else
-  command -v npm >/dev/null 2>&1 || die "npm not detected (building the frontend static assets requires Node.js/npm)"
+  command -v node >/dev/null 2>&1 || die "Node.js not detected (building the frontend static assets requires Node.js and pnpm)"
   # Next.js 16 requires Node >= 20.9; CI and the Dockerfile use Node 22.
   node_ver="$(node --version 2>/dev/null | sed 's/^v//')"
   node_major="${node_ver%%.*}"; node_rest="${node_ver#*.}"; node_minor="${node_rest%%.*}"
   if [ -z "$node_major" ] || [ "$node_major" -lt 20 ] || { [ "$node_major" -eq 20 ] && [ "${node_minor:-0}" -lt 9 ]; }; then
     die "Node.js >= 20.9 is required to build the frontend (found ${node_ver:-none}); Node 22 LTS recommended. Install via nvm/fnm/NodeSource, or set ARTEX_SKIP_FRONTEND=1 to reuse server/webui/dist."
   fi
+  # The pnpm version is pinned by packageManager in web/package.json. Corepack
+  # (bundled with Node 22) runs exactly that version; a pnpm on PATH is used
+  # when corepack is missing.
+  if command -v corepack >/dev/null 2>&1; then
+    pnpm_cmd=(env COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm)
+  elif command -v pnpm >/dev/null 2>&1; then
+    pnpm_cmd=(pnpm)
+  else
+    die "pnpm not detected: run 'corepack enable' (bundled with Node 22) or install pnpm"
+  fi
   command -v rsync >/dev/null 2>&1 || die "rsync not detected"
   info "Building frontend static assets"
-  if [ "${ARTEX_SKIP_NPM_CI:-0}" != "1" ]; then
-    (cd web && npm ci --ignore-scripts)
+  if [ "${ARTEX_SKIP_WEB_INSTALL:-${ARTEX_SKIP_NPM_CI:-0}}" != "1" ]; then
+    (cd web && "${pnpm_cmd[@]}" install --frozen-lockfile --ignore-scripts)
   fi
-  (cd web && npm run build:static)
+  (cd web && "${pnpm_cmd[@]}" run build:static)
   info "Syncing frontend assets to server/webui/dist"
   mkdir -p server/webui/dist
   rsync -a --delete web/out/ server/webui/dist/

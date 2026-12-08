@@ -26,7 +26,7 @@ storage. Creation/edit dialogs and filters remain ordinary form state.
 
 ## Regression checks
 
-Run `npm run test:navigation` in `web/` for the history logic. The test is included
+Run `pnpm run test:navigation` in `web/` for the history logic. The test is included
 in CI and the repository verification script.
 
 For the browser checks, use a Python environment with Playwright and its Chromium
@@ -34,7 +34,7 @@ browser installed, then start the mock frontend:
 
 ```sh
 cd web
-NEXT_PUBLIC_MOCK=1 npm run dev -- --hostname 127.0.0.1 --port 18791
+NEXT_PUBLIC_MOCK=1 pnpm run dev --hostname 127.0.0.1 --port 18791
 ```
 
 In another terminal:

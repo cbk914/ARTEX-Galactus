@@ -16,12 +16,18 @@
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS web
 ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /src/web
-COPY web/package.json web/package-lock.json ./
-# Cache mounts keep npm, Next.js and Go caches between builds, so an update
-# recompiles only what changed. They are not part of the image.
-RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts
+# Corepack (bundled with Node 22) runs the exact pnpm version that
+# packageManager in web/package.json pins, checked against its sha512. Only this
+# stage uses pnpm; the runtime image keeps its own npm for the agents' tools.
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN corepack enable && corepack install
+# Cache mounts keep the pnpm store, Next.js and Go caches between builds, so an
+# update recompiles only what changed. They are not part of the image.
+RUN --mount=type=cache,target=/root/.cache/pnpm-store \
+    pnpm install --frozen-lockfile --ignore-scripts --store-dir /root/.cache/pnpm-store
 COPY web/ ./
-RUN --mount=type=cache,target=/src/web/.next/cache npm run build:static
+RUN --mount=type=cache,target=/src/web/.next/cache pnpm run build:static
 
 # ------------------------------------------------------------- Go binary ---
 # Pinned to the exact Go release go.mod requires. The official image sets
@@ -49,7 +55,7 @@ ARG TARGETARCH
 # -X main.version), driven through build.sh so there is one build path.
 RUN --mount=type=cache,target=/root/.cache/go-build \
     ARTEX_SKIP_FRONTEND=1 \
-    ARTEX_SKIP_NPM_CI=1 \
+    ARTEX_SKIP_WEB_INSTALL=1 \
     ARTEX_COMPRESS=0 \
     ARTEX_OUTPUT=/out/artex \
     ARTEX_BUILD_VERSION="${ARTEX_VERSION}" \

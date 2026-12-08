@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Galactus fork security and tooling
+
+- **The web frontend builds with pnpm instead of npm.** `web/package-lock.json` is replaced by `web/pnpm-lock.yaml`, generated with `pnpm import` from the npm lockfile: every one of the 660 packages keeps the exact version npm had locked, and pnpm merged two duplicate copies into the newer version already in the tree (`caniuse-lite` 1.0.30001799 into 1.0.30001830, `semver` 7.8.5 into 7.8.6, both inside the declared ranges). `web/package.json` pins `packageManager` to `pnpm@12.26.0` with its sha512, so corepack (bundled with Node 22) runs exactly that release. The Dockerfile's frontend stage, `build.sh`, `install.sh`, `update.sh`, `dev.sh` and `scripts/verify.sh` run `pnpm install --frozen-lockfile` (with `--ignore-scripts` where `npm ci --ignore-scripts` ran before) and `pnpm run`; the CI `web` job and the release `frontend` job set up pnpm with `pnpm/action-setup` pinned by commit and cache the pnpm store, and the release SBOM reads `pnpm-lock.yaml` (Syft still emits `pkg:npm/` entries). `build.sh` now reads `ARTEX_SKIP_WEB_INSTALL`; the old `ARTEX_SKIP_NPM_CI` is still accepted. The runtime image keeps npm for the agents' Node tools, and the api-recon skill and the REA MCP image keep their own npm lockfiles. Builds from a source checkout need Node 22 with corepack (`corepack enable`) or a pnpm on PATH. Upstream ARTEX still uses npm, so the daily upstream sync will conflict on `web/package-lock.json` (keep it deleted and re-run `pnpm install` to bring `pnpm-lock.yaml` up to date with upstream's `web/package.json`) and on the npm steps in `.github/workflows/ci.yml` and `release.yml`.
+
 ## [0.8.0-galactus.1] - 2026-12-08
 
 First release of the ARTEX-Galactus fork: upstream ARTEX after 0.7.1, plus the fork's changes below. Images: `ghcr.io/cbk914/artex-galactus` and `ghcr.io/cbk914/artex-galactus-{runner,worker,egress-proxy}`.

@@ -18,7 +18,7 @@ To add a locale, add `locales/<code>.json` and register it in `Locale`, `LOCALES
 `DICTIONARIES` and `INTL_LOCALES` in `index.ts`. Date/number formatting uses
 `intlLocale`, and the HTML `lang` attribute follows the selected locale.
 
-Run `npm run test:i18n` and `npm run build:static` from `web/`. The dictionary
+Run `pnpm run test:i18n` and `pnpm run build:static` from `web/`. The dictionary
 checker covers every locale, checks literal call sites, requires matching keys
 including dynamic entries, and validates placeholders. Runtime tests exercise
 language detection, persistence, English fallback and prototype-safe lookups.

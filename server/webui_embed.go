@@ -11,7 +11,7 @@ import (
 )
 
 // webuiDist holds the statically-exported frontend (built with
-// `cd web && npm run build:static`, then copied into server/webui/dist). Compiled
+// `cd web && pnpm run build:static`, then copied into server/webui/dist). Compiled
 // into the binary only when building with `-tags embedui`. The `all:` prefix is
 // required so Next's `_next/` asset dir (leading underscore) is included.
 //

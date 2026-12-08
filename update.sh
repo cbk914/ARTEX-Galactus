@@ -219,14 +219,22 @@ update_local(){
   LDFLAGS="-X main.version=${BUILD_VERSION}"
   [ -n "${BUILD_REVISION}" ] && LDFLAGS="${LDFLAGS} -X main.revision=${BUILD_REVISION}"
 
-  if command -v npm >/dev/null 2>&1; then
+  # pnpm is pinned by packageManager in web/package.json; corepack (bundled
+  # with Node 22) runs that exact version, a pnpm on PATH is the fallback.
+  pnpm_cmd=()
+  if command -v corepack >/dev/null 2>&1; then
+    pnpm_cmd=(env COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm)
+  elif command -v pnpm >/dev/null 2>&1; then
+    pnpm_cmd=(pnpm)
+  fi
+  if [ "${#pnpm_cmd[@]}" -gt 0 ]; then
     info "Rebuilding frontend static assets…"
-    ( cd web && npm ci --ignore-scripts && npm run build:static )
+    ( cd web && "${pnpm_cmd[@]}" install --frozen-lockfile --ignore-scripts && "${pnpm_cmd[@]}" run build:static )
     rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
     info "Recompiling the embedded single binary (version ${BUILD_VERSION})…"
     CGO_ENABLED=0 go build -tags embedui -trimpath -ldflags "${LDFLAGS}" -o artex ./cmd/artex
   else
-    warn "npm not detected: building a backend **without the embedded frontend** (run the frontend separately with npm run dev)"
+    warn "Node.js with corepack or pnpm not detected: building a backend **without the embedded frontend** (run the frontend separately with pnpm run dev in web/)"
     CGO_ENABLED=0 go build -ldflags "${LDFLAGS}" -o artex ./cmd/artex
   fi
   ok "Build complete → ./artex"

@@ -5,10 +5,10 @@ package server
 import "net/http"
 
 // webuiHandler is the no-embed stub (default build). The frontend is NOT bundled
-// into this binary — run it separately with `cd web && npm run dev` during
+// into this binary — run it separately with `cd web && pnpm run dev` during
 // development. Build the bundled single-binary with:
 //
-//	cd web && npm run build:static     # produces web/out
+//	cd web && pnpm run build:static    # produces web/out
 //	cp -r web/out server/webui/dist    # (or use the build script)
 //	go build -tags embedui ./cmd/artex
 func (s *Server) webuiHandler() http.Handler {

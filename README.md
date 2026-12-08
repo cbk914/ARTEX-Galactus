@@ -612,7 +612,7 @@ after a backoff. To keep it in the background: `nohup ./start.sh >artex.log 2>&1
 #### Verifying a release
 
 Each release attaches `SHA256SUMS` and a CycloneDX SBOM, `artex-<tag>.cdx.json` (Go modules in the
-linux/amd64 binary, the frontend `package-lock.json`, `go.mod`/`go.sum`), next to the zips. The zips
+linux/amd64 binary, the frontend `pnpm-lock.yaml`, `go.mod`/`go.sum`), next to the zips. The zips
 also carry a GitHub build provenance attestation. Releases published before this was added have
 neither.
 
@@ -623,10 +623,10 @@ gh attestation verify <zip> --repo cbk914/ARTEX-Galactus   # built by this repos
 
 ### Option 4: build the single binary from source
 
-Requires Node.js >= 20.9 (Node 22 LTS recommended; the frontend uses Next.js 16) and Go. `./build.sh` checks the Node version up front.
+Requires Node.js >= 20.9 (Node 22 LTS recommended; the frontend uses Next.js 16), pnpm and Go. The frontend's pnpm version is pinned by `packageManager` in `web/package.json`: run `corepack enable` once (corepack ships with Node 22) and `pnpm` runs exactly that version. `./build.sh` checks the Node version up front.
 
 ```bash
-cd web && npm ci && npm run build:static && cd ..
+cd web && pnpm install --frozen-lockfile && pnpm run build:static && cd ..
 cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ./start.sh
@@ -1108,7 +1108,7 @@ cp -r <extracted dir>/skills ./ && cp <extracted dir>/artex ./
 
 ```bash
 git pull
-cd web && npm ci && npm run build:static && cd ..
+cd web && pnpm install --frozen-lockfile && pnpm run build:static && cd ..
 cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 # restart ./start.sh
@@ -1123,11 +1123,11 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ```
 
 - Backend: `go run ./cmd/artex` (without `-tags embedui`, the frontend is not embedded)
-- Frontend: `cd web && npm run dev` (`/api` is reverse-proxied to the backend, with hot reload)
+- Frontend: `cd web && pnpm run dev` (`/api` is reverse-proxied to the backend, with hot reload)
 - Tests: `go test ./...`
 - Reproduce the fast CI checks locally: `./scripts/verify.sh` (add `--full` for `-race` and the static web build; add `--security` for `govulncheck`)
 - Security scan: install `govulncheck` and run `./scripts/verify.sh --security` (CI runs this on every push and pull request)
-- Mock preview (no backend): `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
+- Mock preview (no backend): `cd web && NEXT_PUBLIC_MOCK=1 pnpm run dev`
 
 ---
 
