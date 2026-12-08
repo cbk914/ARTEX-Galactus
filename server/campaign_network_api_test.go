@@ -61,9 +61,9 @@ func TestNetworkDecisionOperatorRoutesRemainStaged(t *testing.T) {
 	foreign.Header.Set("Origin", "https://evil.example")
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, foreign)
-	// The session is a bearer token, not an ambient cookie: a foreign page
-	// that only carries the cookie cannot authorize an approval at all.
-	if rec.Code != http.StatusUnauthorized {
+	// The browser session is a cookie: a foreign page that makes the browser
+	// attach it is refused as a cross-origin cookie mutation.
+	if rec.Code != http.StatusForbidden {
 		t.Fatalf("cross-origin cookie approval: %d", rec.Code)
 	}
 	approval := func(kind, value string, direct bool) int64 {
