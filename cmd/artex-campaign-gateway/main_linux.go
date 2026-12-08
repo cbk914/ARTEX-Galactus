@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/netroute"
 	"github.com/Autumn-27/artex/networkgateway"
 	"github.com/Autumn-27/artex/networkpolicy"
 )
@@ -116,7 +117,8 @@ func serve(ctx context.Context, campaignID int64, dsnFile, socket string) error 
 	if _, err := store.LoadCampaignNetworkRules(checkCtx, campaignID); err != nil {
 		return errors.New("campaign policy unavailable")
 	}
-	gate, err := networkpolicy.New(store, net.DefaultResolver, &net.Dialer{Timeout: 5 * time.Second}, store.RecordCampaignNetworkDenial)
+	// netroute: through Tor in ARTEX_NETWORK_MODE=tor, direct otherwise.
+	gate, err := networkpolicy.New(store, netroute.Resolver{}, netroute.Dialer{D: &net.Dialer{Timeout: 5 * time.Second}}, store.RecordCampaignNetworkDenial)
 	if err != nil {
 		return err
 	}

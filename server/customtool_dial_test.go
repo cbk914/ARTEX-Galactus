@@ -131,8 +131,10 @@ func TestCustomHTTPGateOffTransportUnchanged(t *testing.T) {
 		if tr, recorder := s.httpToolTransport(ctx, "probe", s.chooseHTTPToolProxy(direct)); tr != nil || recorder {
 			t.Fatalf("%s: transport %+v, want nil (http.DefaultTransport)", name, tr)
 		}
-		if tr, recorder := s.httpToolTransport(ctx, "probe", s.chooseHTTPToolProxy(proxied)); tr == nil || recorder || tr.Proxy == nil || tr.DialContext != nil || tr.DisableKeepAlives {
-			t.Fatalf("%s, operator proxy: transport %+v, want the proxy transport without a dialer", name, tr)
+		// The dialer is netroute's (the proxy connection follows the network
+		// mode), not the pinned one, which also turns keep-alives off.
+		if tr, recorder := s.httpToolTransport(ctx, "probe", s.chooseHTTPToolProxy(proxied)); tr == nil || recorder || tr.Proxy == nil || tr.DialContext == nil || tr.DisableKeepAlives {
+			t.Fatalf("%s, operator proxy: transport %+v, want the proxy transport with netroute's dialer", name, tr)
 		}
 	}
 	if tr, recorder := s.httpToolTransport(scope(true), "probe", s.chooseHTTPToolProxy(proxied)); tr == nil || recorder || tr.Proxy == nil || tr.DialContext == nil || !tr.DisableKeepAlives {

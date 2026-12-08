@@ -33,6 +33,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/netroute"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/llm"
@@ -2646,7 +2647,7 @@ func (s *Server) lookupModelIPs(ctx context.Context, host string) ([]netip.Addr,
 	if s != nil && s.modelLookupIP != nil {
 		return s.modelLookupIP(ctx, host)
 	}
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	return netroute.LookupNetIP(ctx, "ip", host)
 }
 
 type modelURLGuard struct {
@@ -2816,7 +2817,7 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 		}
 		transport.TLSClientConfig.RootCAs = s.modelRootCAs
 	}
-	dialCtx := (&net.Dialer{Timeout: 10 * time.Second, Control: guard.blockDial}).DialContext
+	dialCtx := netroute.DialContext(&net.Dialer{Timeout: 10 * time.Second, Control: guard.blockDial})
 	if s.modelDialContext != nil {
 		dialCtx = s.modelDialContext
 	}

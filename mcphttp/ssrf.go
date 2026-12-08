@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/netroute"
 )
 
 // Remote MCP endpoints are configured by the operator, and persistence tools
@@ -105,7 +107,7 @@ func mcpTransport(insecure bool) *http.Transport {
 		t = t.Clone()
 	}
 	t.Proxy = nil
-	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext
+	t.DialContext = netroute.DialContext(&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial})
 	if insecure {
 		tc := &tls.Config{}
 		if t.TLSClientConfig != nil {

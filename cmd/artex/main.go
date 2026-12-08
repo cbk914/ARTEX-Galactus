@@ -26,6 +26,7 @@ import (
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/netroute"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/sandboxbroker"
 	"github.com/Autumn-27/artex/server"
@@ -139,6 +140,13 @@ func run() int {
 		exportEgressGuardTasks = flag.String("export-egress-guard-tasks", "", "comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)")
 	)
 	flag.Parse()
+	// Tor or direct (ARTEX_NETWORK_MODE): a broken Tor configuration stops the
+	// panel instead of letting it start with connections that would all fail.
+	netroute.LogStartup("panel")
+	if err := netroute.Err(); err != nil {
+		log.Printf("[netroute] refusing to start: %v", err)
+		return 1
+	}
 
 	if *rotateSecrets {
 		return runRotateSecrets(*rotateOldSecretFile, *rotateNewSecretFile)

@@ -25,6 +25,7 @@ import (
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/netroute"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
@@ -559,7 +560,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			m.traffic = tr
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind ARTEX_TAMPER_HOOKS_ENABLED=1
-			if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
+			if err := m.traffic.SetUpstreamProxy(effectiveUpstream(m.globalProxy)); err != nil {
 				// Neither the stored value nor err (which quotes it) is logged: both
 				// can carry the proxy credentials.
 				log.Printf("[proxy] global proxy %q invalid, ignored; set it again in Settings (shown without credentials, empty when it cannot be parsed)", proxyWithoutCredentials(m.globalProxy))
@@ -973,7 +974,40 @@ func (m *Manager) ProxyAddr() string {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.globalProxy
+	return effectiveUpstream(m.globalProxy)
+}
+
+// effectiveUpstream is the proxy target traffic leaves through: the global
+// proxy set in Settings, or in ARTEX_NETWORK_MODE=tor, when none is set, Tor
+// itself. A global proxy the operator set wins: in Tor mode it must reach the
+// targets through Tor itself, which warnProxyBypassesTor reminds at startup
+// and on every change.
+func effectiveUpstream(raw string) string {
+	if strings.TrimSpace(raw) != "" {
+		warnProxyBypassesTor(raw)
+		return raw
+	}
+	return netroute.ProxyURLRemoteDNS()
+}
+
+var torProxyWarned sync.Map
+
+func warnProxyBypassesTor(raw string) {
+	if !netroute.Enabled() {
+		return
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" {
+		return
+	}
+	if _, seen := torProxyWarned.LoadOrStore(u.Host, true); seen {
+		return
+	}
+	if netroute.Bypass(u.Hostname()) {
+		log.Printf("[netroute] the global proxy %s is internal and reached directly: in Tor mode it must send its own traffic through Tor, or targets see the real address", proxyWithoutCredentials(raw))
+	} else {
+		log.Printf("[netroute] the global proxy %s is reached through Tor; targets see that proxy's address, not a Tor exit", proxyWithoutCredentials(raw))
+	}
 }
 
 // toolUsesProxy reports whether a custom tool's own configuration sends its
@@ -1103,7 +1137,7 @@ func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
 	m.mu.Unlock()
 	if m.traffic != nil {
 		st.Recorder = applyOK
-		if err := m.traffic.SetUpstreamProxy(raw); err != nil {
+		if err := m.traffic.SetUpstreamProxy(effectiveUpstream(raw)); err != nil {
 			st.Recorder = applyFailed
 		}
 	}

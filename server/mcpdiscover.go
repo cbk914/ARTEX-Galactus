@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/mcphttp"
+	"github.com/Autumn-27/artex/netroute"
 	"github.com/Autumn-27/norma/mcp"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -43,7 +45,19 @@ func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege, taskIs
 		}
 		// The drop shim rebuilds the environment from the allowlist; the configured
 		// variables of the server are named so it keeps them.
-		return mcp.NewStdioClient(ctx, m.Name, command, withExecKeep(priv, jsonStrMap(m.Env)), args...)
+		env := jsonStrMap(m.Env)
+		// Tor mode: proxy variables for a server that does not set its own.
+		// A server that ignores them connects directly; see NETWORK-MODE.md.
+		for _, kv := range netroute.ChildEnv() {
+			k, v, _ := strings.Cut(kv, "=")
+			if _, set := env[k]; !set {
+				if env == nil {
+					env = map[string]string{}
+				}
+				env[k] = v
+			}
+		}
+		return mcp.NewStdioClient(ctx, m.Name, command, withExecKeep(priv, env), args...)
 	case "http":
 		if m.URL == "" {
 			return nil, fmt.Errorf("http transport is missing a URL")

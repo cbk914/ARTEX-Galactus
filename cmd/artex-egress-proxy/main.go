@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Autumn-27/artex/netroute"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -41,7 +42,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("[egress-proxy] invalid scope policy: %v", err)
 	}
-	if torAddr := strings.TrimSpace(os.Getenv("ARTEX_TOR_SOCKS_ADDR")); torAddr != "" {
+	if err := netroute.Err(); err != nil {
+		log.Fatalf("[egress-proxy] %v", err)
+	}
+	if torAddr := netroute.TorAddr(); torAddr != "" {
 		policy.Resolver = sandbox.NewTorResolver(torAddr)
 		policy.Dialer = sandbox.NewTorDialer(torAddr)
 		log.Printf("[egress-proxy] task egress routed through Tor SOCKS %s", torAddr)

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/netroute"
 )
 
 // Replay sends an edited HTTP request through the local recording proxy, so the
@@ -340,6 +342,7 @@ func (t *Traffic) replayClient() (*http.Client, func(), error) {
 	}
 	transport := &http.Transport{
 		Proxy:              http.ProxyURL(proxyURL),
+		DialContext:        netroute.DialContext(nil),
 		TLSClientConfig:    &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 		DisableCompression: true,
 	}

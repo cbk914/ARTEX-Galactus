@@ -33,6 +33,7 @@ import (
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/netroute"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/sandboxbroker"
 	"github.com/Autumn-27/artex/server/perm"
@@ -1275,6 +1276,8 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if st := s.isolationStatus(); st.Mode != "" {
 		out["isolation"] = st
 	}
+	// Tor or direct for the outside connections (ARTEX_NETWORK_MODE, netroute).
+	out["network"] = map[string]any{"mode": netroute.Mode()}
 	// Opt-in only (ARTEX_UPDATE_CHECK); off, this returns "" without any request.
 	if latest := updates.newerVersion(r.Context(), time.Now(), BuildVersion); latest != "" {
 		out["latest_version"] = latest
@@ -4639,7 +4642,7 @@ func (s *Server) testGlobalProxy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": "invalid proxy address: use http://, https:// or socks5://host:port"})
 		return
 	}
-	tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}
+	tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true, DialContext: netroute.DialContext(nil)}
 	defer tr.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()

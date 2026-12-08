@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/netroute"
 )
 
 // The HTTP clients the platform owns (WebFetch and the custom http tool)
@@ -30,8 +31,9 @@ import (
 // fails the connection at once with TARGET_APPROVAL_PENDING, unless the gate
 // was switched off meanwhile, when it dials as with the gate off.
 
-// baseDial opens a connection with the dialer settings of http.DefaultTransport.
-var baseDial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+// baseDial opens a connection with the dialer settings of http.DefaultTransport,
+// through Tor in ARTEX_NETWORK_MODE=tor (netroute).
+var baseDial = netroute.DialContext(&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second})
 
 // PinnedDialer returns the DialContext of a platform-owned HTTP client run by
 // the tool toolName. The scope is read from the context net/http passes to the
@@ -379,6 +381,9 @@ func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net
 // TARGET_GATE_UNAVAILABLE.
 func PinnedUDP4Resolver(toolName string, scoped bool) func(ctx context.Context, addr string) (*net.UDPAddr, error) {
 	return func(ctx context.Context, addr string) (*net.UDPAddr, error) {
+		if err := checkDatagram(addr); err != nil {
+			return nil, err
+		}
 		scope, ok := TargetScopeFromContext(ctx)
 		switch {
 		case !ok && scoped:
@@ -402,6 +407,9 @@ func PinnedUDP4Resolver(toolName string, scoped bool) func(ctx context.Context, 
 // resolution, and TargetScope pin/exemption logic as DialSOCKS5 / PinnedDialer.
 // Returns the first verified IPv4 *net.UDPAddr.
 func (i *Interceptor) ResolveUDP4(ctx context.Context, addr string) (*net.UDPAddr, error) {
+	if err := checkDatagram(addr); err != nil {
+		return nil, err
+	}
 	if i == nil {
 		return resolvePlainUDP4(ctx, addr)
 	}
@@ -485,6 +493,17 @@ func firstIPv4UDPAddr(ips []string, port int) (*net.UDPAddr, error) {
 		}
 	}
 	return nil, &net.AddrError{Err: "no IPv4 address found", Addr: strings.Join(ips, ", ")}
+}
+
+// checkDatagram refuses a UDP datagram to a public destination in
+// ARTEX_NETWORK_MODE=tor: Tor carries TCP only, and a direct datagram would
+// reveal the real source address.
+func checkDatagram(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	return netroute.CheckDatagram(host)
 }
 
 func resolvePlainUDP4(ctx context.Context, addr string) (*net.UDPAddr, error) {

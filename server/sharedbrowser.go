@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/netroute"
 )
 
 // The shared browser.
@@ -326,6 +328,21 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string) []string {
 		// The image has no setuid sandbox helper and no user namespaces for the
 		// executor; Playwright's own launches pass the same flag.
 		args = append(args, "--no-sandbox")
+	}
+	if netroute.Enabled() {
+		// Tor mode: with no recording or global proxy the browser still goes
+		// through Tor (Chromium sends socks5 hostnames to the proxy), and
+		// nothing may leave beside the proxy: WebRTC would send UDP (STUN)
+		// from the real address, QUIC is UDP, and DNS prefetch resolves
+		// locally.
+		if proxy == "" {
+			proxy = netroute.ProxyURLRemoteDNS()
+		}
+		args = append(args,
+			"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+			"--disable-quic",
+			"--dns-prefetch-disable",
+		)
 	}
 	if proxy != "" {
 		args = append(args, "--proxy-server="+proxy)

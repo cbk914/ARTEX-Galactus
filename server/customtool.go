@@ -28,6 +28,7 @@ import (
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/netroute"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/sandboxbroker"
@@ -1249,7 +1250,9 @@ func (s *Server) httpProxyTransport(proxy httpToolProxy) (*http.Transport, bool)
 	if err != nil {
 		return nil, false
 	}
-	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
+	// The connection to the proxy itself goes through Tor in Tor mode unless
+	// the proxy is internal (netroute.Bypass).
+	tr := &http.Transport{Proxy: http.ProxyURL(pu), DialContext: netroute.DialContext(nil)}
 	caFile := proxy.caFile
 	if caFile != "" {
 		// Keep recorded HTTP requests on separate connections across redirects.

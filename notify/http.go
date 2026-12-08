@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/netroute"
 )
 
 // allowLocalTargets decides whether delivering messages to loopback / link-local
@@ -108,7 +110,7 @@ var notifyTransport = func() *http.Transport {
 	// blockInternalDial would see the proxy address and a link-local target
 	// could still be reached through it. Notifications go direct.
 	clone.Proxy = nil
-	clone.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext
+	clone.DialContext = netroute.DialContext(&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial})
 	return clone
 }()
 

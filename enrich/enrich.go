@@ -28,6 +28,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/netroute"
 	"github.com/Autumn-27/artex/sandbox"
 
 	"github.com/miekg/dns"
@@ -112,6 +113,13 @@ func New(as *db.AssetStore, proxy func() string, workers int) *Engine {
 // does not yield a usable resolver leaves DNS disabled and logs why, so
 // enrichment never silently sends target names to a public resolver.
 func newResolver(setting string, readFile func(string) ([]byte, error)) *dnsx.DNSX {
+	if netroute.Enabled() {
+		// dnsx queries its resolvers over UDP from this host: in Tor mode that
+		// would send every target name, and the real source address, around
+		// Tor. Tor's RESOLVE cannot carry CNAME or other record types.
+		slog.Info("[enrich] DNS enrichment disabled: ARTEX_NETWORK_MODE=tor cannot carry DNS record queries")
+		return nil
+	}
 	resolvers, disabled, err := resolveResolverList(setting, readFile)
 	switch {
 	case disabled:

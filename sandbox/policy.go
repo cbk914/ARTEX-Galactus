@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/netroute"
 )
 
 // Metadata and reserved private prefixes denied by default unless explicitly
@@ -392,7 +394,9 @@ func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, 
 	if fn, ok := ctx.Value(resolverCtxKey{}).(func(ctx context.Context, host string) ([]netip.Addr, error)); ok && fn != nil {
 		return fn(ctx, host)
 	}
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	// netroute resolves through Tor in ARTEX_NETWORK_MODE=tor: a policy the
+	// panel builds for its own tools must not leak the lookup either.
+	ips, err := netroute.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil, err
 	}
@@ -479,8 +483,7 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
 	dialFn := p.Dialer
 	if dialFn == nil {
-		d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
-		dialFn = d.DialContext
+		dialFn = netroute.DialContext(&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second})
 	}
 	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {

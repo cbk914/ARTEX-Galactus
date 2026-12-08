@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/netroute"
 )
 
 // emailDialTimeout / emailSessionTimeout bound connection setup and the whole
@@ -165,13 +167,20 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 // can also be used to probe ports. The dial phase is the final enforcement
 // point and also covers DNS rebinding.
 func emailDial(ctx context.Context, addr, host string, implicitTLS bool) (*smtp.Client, error) {
+	// netroute carries the connection through Tor in ARTEX_NETWORK_MODE=tor
+	// and still applies blockInternalDial to the address Tor resolved.
 	d := &net.Dialer{Timeout: emailDialTimeout, Control: blockInternalDial}
-	var conn net.Conn
-	var err error
-	if implicitTLS {
-		conn, err = tls.DialWithDialer(d, "tcp", addr, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
-	} else {
-		conn, err = d.DialContext(ctx, "tcp", addr)
+	conn, err := netroute.DialContext(d)(ctx, "tcp", addr)
+	if err == nil && implicitTLS {
+		tc := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+		hctx, cancel := context.WithTimeout(ctx, emailDialTimeout)
+		err = tc.HandshakeContext(hctx)
+		cancel()
+		if err != nil {
+			conn.Close()
+		} else {
+			conn = tc
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to the SMTP server: %w", err)

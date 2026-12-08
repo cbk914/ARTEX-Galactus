@@ -14,6 +14,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/netroute"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -256,6 +257,11 @@ func proxyEnv(proxyAddr, caCert string) []string {
 	}
 	if caCert != "" {
 		proxyAddr = egress.MarkProxyURL(proxyAddr)
+	}
+	if netroute.Enabled() && strings.HasPrefix(proxyAddr, "socks5://") {
+		// A child given socks5:// resolves the name itself, outside Tor;
+		// socks5h hands it to the proxy.
+		proxyAddr = "socks5h://" + strings.TrimPrefix(proxyAddr, "socks5://")
 	}
 	env := []string{
 		"HTTP_PROXY=" + proxyAddr, "HTTPS_PROXY=" + proxyAddr,

@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Autumn-27/artex/netroute"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -80,7 +81,7 @@ func buildBackend() (sandbox.Backend, error) {
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
-			TorSocksAddr:      strings.TrimSpace(os.Getenv("ARTEX_TOR_SOCKS_ADDR")),
+			TorSocksAddr:      netroute.TorAddr(), // empty unless in Tor mode (netroute)
 			Instance:          instance,
 		}), nil
 	case sandbox.BackendKubernetes:
@@ -108,6 +109,10 @@ func main() {
 	token := strings.TrimSpace(os.Getenv(sandbox.EnvRunnerToken))
 	if token == "" {
 		log.Fatalf("[runner] %s is required (refusing to start unauthenticated)", sandbox.EnvRunnerToken)
+	}
+	netroute.LogStartup("runner")
+	if err := netroute.Err(); err != nil {
+		log.Fatalf("[runner] %v", err)
 	}
 	addr := envOr("ARTEX_RUNNER_ADDR", sandbox.DefaultRunnerAddr)
 	backend, err := buildBackend()

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/netroute"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -311,8 +312,7 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		if baseDial != nil {
 			return baseDial(ctx, network, pinnedAddr)
 		}
-		var d net.Dialer
-		return d.DialContext(ctx, network, pinnedAddr)
+		return netroute.DialContext(&net.Dialer{})(ctx, network, pinnedAddr)
 	}
 }
 

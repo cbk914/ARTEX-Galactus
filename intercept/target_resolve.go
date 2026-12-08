@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/netroute"
 )
 
 // Resolver turns a host name into its addresses. The gate compares what it
@@ -35,13 +37,14 @@ func (i *Interceptor) SetBaseDialer(f func(ctx context.Context, network, addr st
 }
 
 // systemResolver is the resolver of the ARTEX process. It reads the same
-// resolver configuration as the tools that run in the same container.
+// resolver configuration as the tools that run in the same container, and
+// resolves through Tor in ARTEX_NETWORK_MODE=tor (netroute).
 type systemResolver struct{}
 
 func (systemResolver) Name() string { return "system" }
 
 func (systemResolver) LookupIPs(ctx context.Context, host string) ([]netip.Addr, error) {
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	return netroute.LookupNetIP(ctx, "ip", host)
 }
 
 const (
