@@ -6,22 +6,20 @@
 
 **Autonomous penetration testing that keeps its receipts.**
 
-This is [the ARTEX-Galactus fork](https://github.com/cbk914/ARTEX-Galactus) of [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX). The security remediation described in [the remediation plan](docs/security/REMEDIATION-PLAN.md) is in progress; the name does not imply that the listed findings have been fixed. Existing `ARTEX_*` settings, service names and Go import paths remain in place for compatibility.
+This is [ARTEX-Galactus](https://github.com/cbk914/ARTEX-Galactus), a security-focused fork of the community ARTEX repository [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) <!-- fork-links: upstream -->. It merges upstream daily and adds Tor egress, a per-task sandbox by default and the hardening listed in [What this fork adds](#what-this-fork-adds). The security remediation described in [the remediation plan](docs/security/REMEDIATION-PLAN.md) is in progress; the name does not imply that the listed findings have been fixed. Existing `ARTEX_*` settings, service names and Go import paths remain in place for compatibility.
 
 
 Self-hosted multi-agent offensive security. A planner explores, workers run real tools,
 and every finding stays bound to the assets and HTTP traffic that prove it.
 
-[![Release](https://badgen.net/github/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
-[![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
-[![X](web/public/x-badge.svg)](https://x.com/racem_m3lm)
-[![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
-[![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
+[![CI](https://github.com/cbk914/ARTEX-Galactus/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cbk914/ARTEX-Galactus/actions/workflows/ci.yml)
+[![Upstream sync](https://github.com/cbk914/ARTEX-Galactus/actions/workflows/upstream-sync.yml/badge.svg)](https://github.com/cbk914/ARTEX-Galactus/actions/workflows/upstream-sync.yml)
+[![License](https://img.shields.io/github/license/cbk914/ARTEX-Galactus?color=6b34db)](LICENSE)
+[![Go](https://img.shields.io/github/go-mod/go-version/cbk914/ARTEX-Galactus?color=6b34db)](go.mod)
 
-[Quick start](#quick-start) · [Install guide](INSTALL.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Installation](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
+[What this fork adds](#what-this-fork-adds) · [Quick start](#quick-start) · [Install guide](INSTALL.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Installation](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
 
-[![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![Follow me on X](web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
+Upstream ARTEX community: [Discord](https://discord.gg/VKyvMTcgXh) · [X](https://x.com/racem_m3lm). These channels belong to the upstream project, not to this fork.
 
 </div>
 
@@ -46,18 +44,38 @@ justify it, and every autonomous action passes through scope rules, approval gat
 
 ---
 
+## What this fork adds
+
+Everything upstream ARTEX does, plus the following. The full list, with the reasoning behind
+each change, is in [CHANGELOG.md](CHANGELOG.md) under *Galactus fork security and tooling*.
+
+| Area | What it does | Docs |
+|---|---|---|
+| **Tor or direct egress** | One switch, `ARTEX_NETWORK_MODE=tor` (the Compose default) or `direct`, routes every outside connection of the panel, the runner and each task sandbox through the bundled `tor` service. It fails closed: when Tor is down nothing falls back to a direct connection. UDP, ICMP and DNS record types other than A cannot go through Tor and are refused. | [NETWORK-MODE.md](docs/security/NETWORK-MODE.md) |
+| **Per-task sandbox by default** | `ARTEX_SANDBOX=required`: each task runs in its own worker container with no route out except its egress proxy, which enforces scope and the never-allowed ranges. Several runners can share one Docker engine (`ARTEX_RUNNER_INSTANCE`). | [SANDBOX.md](docs/SANDBOX.md) |
+| **Trap defences** | Five built-in approval rules for artifacts that run code when the agent only loads, rebuilds, imports or installs them (pickle-family loads, dumped `.git` repositories, untrusted package installs, leaked credential helpers, target-controlled code paths). A per-task circuit breaker trips when an agent reports a trap or a rule matches; from then on every command any agent of the task runs needs approval. | [TRAP-BREAKER.md](docs/security/TRAP-BREAKER.md) |
+| **Campaign isolation** | A task broker and a restricted campaign gateway, with campaign grants rechecked after DNS resolution, durable denial audit, bounded uploads and per-campaign database roles. | [ADR 0003](docs/security/adr/0003-campaign-network-authorization.md), [network access](docs/network-access.md) |
+| **Session hardening** | An HttpOnly browser cookie with a same-origin rule for cookie mutations and a token revocation ledger, alongside upstream's session rows. | [CHANGELOG.md](CHANGELOG.md) |
+| **Security remediation** | A white-box audit, threat model and remediation plan, tracked finding by finding with regression tests. | [Remediation state](docs/security/REMEDIATION-STATE.md), [threat model](docs/security/THREAT-MODEL.md) |
+| **Daily upstream sync** | A workflow opens one pull request a day that merges `BaaRai/ARTEX` main. CI checks it, including that no link points back at upstream where it should point at this fork. | [upstream-sync.yml](.github/workflows/upstream-sync.yml) |
+
+Settings, service names and Go import paths keep their `ARTEX_*` / `artex` names, so an
+upstream `.env` and data directory work unchanged.
+
+---
+
 > **Installing ARTEX for the first time?** [INSTALL.md](INSTALL.md) has the three-command Docker
 > setup, the first login with the setup token, and fixes for the most common installation errors.
 
 ## Quick start
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/cbk914/ARTEX-Galactus.git
+cd ARTEX-Galactus
 cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (and optionally an LLM key)
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
-docker compose up -d            # starts PostgreSQL, the panel and the runner
+docker compose up -d            # starts PostgreSQL, Tor, the panel and the runner
 ```
 
 The `artex-worker` and `artex-egress-proxy` images are build-only services: the runner
@@ -78,8 +96,13 @@ docker compose logs artex | grep "Setup token"
 > `artex` container crash-loops on the isolation self-test. See
 > [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
 
-> Multi-arch release images (`linux/amd64`, `linux/arm64`) are published to GitHub Container
-> Registry at `ghcr.io/baarai/artex`; `0.7.1` and later pull anonymously. For pulling the
+> Tor is on by default: set `ARTEX_NETWORK_MODE=direct` in `.env` to connect directly. See
+> [Network mode](docs/security/NETWORK-MODE.md).
+
+> This fork's release workflow publishes multi-arch images (`linux/amd64`, `linux/arm64`) to
+> GitHub Container Registry at `ghcr.io/cbk914/artex-galactus` on each `v*` tag. When
+> [Releases](https://github.com/cbk914/ARTEX-Galactus/releases) lists none yet, build from the
+> checkout: upstream's `ghcr.io/baarai/artex` <!-- fork-links: upstream --> images do not contain this fork's changes. For pulling the
 > prebuilt image and all other installation paths (script, binaries, source, release archives),
 > see [Installation](#installation).
 
@@ -373,8 +396,8 @@ worker remains confined to the intent it claimed.
 ### Option 1: one-click install script (recommended)
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/cbk914/ARTEX-Galactus.git
+cd ARTEX-Galactus
 ./install.sh
 ```
 
@@ -394,8 +417,8 @@ first-run claim), or keep loopback and use a reverse proxy or SSH tunnel.
 Build from a checkout with Docker Compose:
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/cbk914/ARTEX-Galactus.git
+cd ARTEX-Galactus
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
@@ -414,9 +437,13 @@ get.docker.com include it; distro packages and Homebrew's docker CLI (Colima) ma
 `failed to parse platform`.
 
 The release workflow publishes a multi-arch image (`linux/amd64`, `linux/arm64`) to GitHub
-Container Registry on each `v*` tag, with tags `:latest`, `:v<version>`, and `:<version>`.
-`0.7.1` is published and the `docker pull` below works without GHCR credentials; the release
-workflow verifies that every published image pulls anonymously and fails the job otherwise.
+Container Registry on each `v*` tag of this fork, with tags `:latest`, `:v<version>`, and
+`:<version>`: the panel as `ghcr.io/cbk914/artex-galactus`, the sidecars as
+`ghcr.io/cbk914/artex-galactus-{runner,worker,egress-proxy}`. The workflow verifies that every
+published image pulls anonymously and fails the job otherwise. Check
+[Releases](https://github.com/cbk914/ARTEX-Galactus/releases) for a published tag; with none, use
+the checkout build above. The prebuilt images have no Tor service: the panel then runs in
+`direct` mode unless you point `ARTEX_TOR_SOCKS_ADDR` at a Tor SOCKS proxy.
 
 The standalone container requires an existing PostgreSQL database reachable from the container.
 Set the `ARTEX_PG_*` variables below. The example uses Docker Desktop's
@@ -425,7 +452,7 @@ Set the `ARTEX_PG_*` variables below. The example uses Docker Desktop's
 the reachable hostname of your database server.
 
 ```bash
-docker pull ghcr.io/baarai/artex:latest
+docker pull ghcr.io/cbk914/artex-galactus:latest
 
 mkdir -p data keys
 docker run -d --name artex \
@@ -441,7 +468,7 @@ docker run -d --name artex \
   -e ARTEX_JWT_KEY_DIR=/app/keys \
   -v "$PWD/data:/app/data" \
   -v "$PWD/keys:/app/keys" \
-  ghcr.io/baarai/artex:latest
+  ghcr.io/cbk914/artex-galactus:latest
 # → http://localhost:8787  (docker logs artex | grep "Setup token")
 ```
 
@@ -462,12 +489,13 @@ built-in skills are used.
 #### Compose stack from the prebuilt image
 
 `docker-compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
-checkout build. It pins `0.7.1` unless `ARTEX_IMAGE_TAG` overrides it. Download the file and
+checkout build. Set `ARTEX_IMAGE_TAG` in `.env` to a release tag of this fork; the file has no
+default tag. Download the file and
 `.env.example` once:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/docker-compose.ghcr.yml
-curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/.env.example
+curl -fsSLO https://raw.githubusercontent.com/cbk914/ARTEX-Galactus/main/docker-compose.ghcr.yml
+curl -fsSLO https://raw.githubusercontent.com/cbk914/ARTEX-Galactus/main/.env.example
 cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (openssl rand -hex 32)
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
 # --profile build-only also pulls artex-worker and artex-egress-proxy. The runner
@@ -485,7 +513,7 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`ARTEX_IMAGE_TAG` defaults to `0.7.1` in `docker-compose.ghcr.yml`; set it to a newer tag (for
+`ARTEX_IMAGE_TAG` is required by `docker-compose.ghcr.yml`; set it to a release tag (for
 example `ARTEX_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. To use
 custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
 volumes, which overrides the built-in `/app/skills`.
@@ -570,7 +598,7 @@ trust boundary, tool list, resource use and troubleshooting.
 
 ### Option 3: prebuilt binaries (Releases)
 
-Download the zip for your platform from [Releases](https://github.com/BaaRai/ARTEX/releases). It
+Download the zip for your platform from [Releases](https://github.com/cbk914/ARTEX-Galactus/releases). It
 contains `artex`, `start.sh` (`start.bat` on Windows), `skills/` and `config.example.json`:
 
 ```bash
@@ -590,7 +618,7 @@ neither.
 
 ```bash
 sha256sum -c SHA256SUMS                           # add --ignore-missing if you downloaded only some zips
-gh attestation verify <zip> --repo BaaRai/ARTEX   # built by this repository's release workflow
+gh attestation verify <zip> --repo cbk914/ARTEX-Galactus   # built by this repository's release workflow
 ```
 
 ### Option 4: build the single binary from source
@@ -812,7 +840,7 @@ service, the `depends_on` block, and the `pgdata` volume from `docker-compose.ym
 ```yaml
 services:
   artex:
-    image: ghcr.io/baarai/artex:latest
+    image: ghcr.io/cbk914/artex-galactus:latest
     security_opt:
       - "no-new-privileges:true"
     environment:
@@ -1057,8 +1085,8 @@ The `--profile build-only` build keeps the per-task sandbox images current with 
 same as `./update.sh` does; without it a pull that changed `Dockerfile.worker` or
 `Dockerfile.egress-proxy` would leave the running stack on the old images (#900).
 
-If running the prebuilt `ghcr.io/baarai/artex` container directly, pull the new tag (`docker pull
-ghcr.io/baarai/artex:latest` or a pinned `:v<version>`) and recreate the container with the same
+If running the prebuilt `ghcr.io/cbk914/artex-galactus` container directly, pull the new tag (`docker pull
+ghcr.io/cbk914/artex-galactus:latest` or a pinned `:v<version>`) and recreate the container with the same
 `/app/data` and `/app/keys` mounts. If you run the prebuilt Compose stack, the update is:
 
 ```bash
@@ -1197,7 +1225,7 @@ Operational security properties:
 
 ## About this project
 
-This repository is the actively maintained community continuation of ARTEX, originally by [Autumn-27](https://github.com/Autumn-27). It diverges from the original with its own features and fixes, tracked in [CHANGELOG.md](CHANGELOG.md), under the same AGPL-3.0 license. The original repository is no longer public, so the link points to the author profile.
+ARTEX-Galactus is a fork of [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) <!-- fork-links: upstream -->, the actively maintained community continuation of ARTEX, originally by [Autumn-27](https://github.com/Autumn-27). It merges upstream through a daily pull request and adds the features in [What this fork adds](#what-this-fork-adds), tracked in [CHANGELOG.md](CHANGELOG.md), under the same AGPL-3.0 license. Upstream's provenance and the commits this fork started from are in [UPSTREAM-PROVENANCE.md](docs/galactus/UPSTREAM-PROVENANCE.md). Report problems with this fork's own features [here](https://github.com/cbk914/ARTEX-Galactus/pulls) or privately as described in [SECURITY.md](SECURITY.md); problems that also occur upstream belong in [the upstream issues](https://github.com/BaaRai/ARTEX/issues) <!-- fork-links: upstream -->. The original repository is no longer public, so the Autumn-27 link points to the author profile.
 
 ---
 
@@ -1299,3 +1327,23 @@ commands; it is no longer required.
 
 See [`docs/SANDBOX.md`](docs/SANDBOX.md) for the runner API, per-task internal
 network, HTTP/SOCKS5 egress allowlist proxy, and security boundary.
+
+## Network mode: Tor or direct
+
+`ARTEX_NETWORK_MODE` decides how ARTEX reaches the outside world: the panel, the runner and
+every task sandbox follow it.
+
+| Value | Effect |
+|---|---|
+| `tor` (the `docker-compose.yml` default) | Every outside connection goes through the bundled `tor` service, and names are resolved by Tor. Internal addresses, Docker service names and the hosts in `ARTEX_TOR_BYPASS` stay direct. If Tor is down, connections fail; nothing falls back to a direct connection. |
+| `direct` | Connections leave from the host's own address, as in upstream ARTEX. |
+
+Set it in `.env` and recreate the panel and the runner (`docker compose up -d artex artex-runner`).
+`GET /api/health` reports the active mode, and each process logs a `[netroute]` line at startup.
+
+Tor carries TCP connections and A-record lookups only. In Tor mode, UDP (QUIC, WebRTC, `nmap -sU`,
+DNS queries to resolvers), ICMP, raw-socket scans and DNS record types other than A are refused,
+not sent directly, and DNS enrichment is off. Many services also block or challenge Tor exits, LLM
+APIs and SMTP among them; add those hosts to `ARTEX_TOR_BYPASS`. The provider then sees your
+address, but the targets still do not.
+[`docs/security/NETWORK-MODE.md`](docs/security/NETWORK-MODE.md) lists every limitation.

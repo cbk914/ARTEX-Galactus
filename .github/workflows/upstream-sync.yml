@@ -5,6 +5,8 @@
 #   - clean: ready for review; ci.yml tests the merge result on the PR;
 #   - conflicts: draft, listing the conflicting files, to resolve by hand
 #     (merge upstream/main into a local main, then push or update the PR).
+# The pull request also lists the links the merge brings back to upstream
+# (scripts/check-fork-links.sh); CI fails until they point at this fork.
 # It never pushes to main and never merges the pull request.
 #
 # Merge the pull request with "Create a merge commit". A squash or rebase merge
@@ -78,6 +80,12 @@ jobs:
             files=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
             echo "conflicts=$files" >> "$GITHUB_OUTPUT"
           fi
+          # Links upstream's changes point back at upstream. git ls-files lists
+          # the merge result, conflicted files included.
+          : > "$RUNNER_TEMP/links.txt"
+          if [ -f scripts/check-fork-links.sh ] && ! bash scripts/check-fork-links.sh > "$RUNNER_TEMP/links.out" 2>&1; then
+            mv "$RUNNER_TEMP/links.out" "$RUNNER_TEMP/links.txt"
+          fi
           git merge --abort 2>/dev/null || git reset --hard -q HEAD
 
       - name: Push the sync branch and update the pull request
@@ -107,6 +115,14 @@ jobs:
               echo "The merge is clean. CI checks the merge result; review upstream's changes against the fork's own features before merging."
             fi
             echo
+            if [ -s "$RUNNER_TEMP/links.txt" ]; then
+              echo "**Links back to upstream.** The merge brings back these links to \`${UPSTREAM_REPO}\`. Run \`scripts/check-fork-links.sh --fix\` on the merge and fix the rest by hand; CI fails until then:"
+              echo
+              echo '```'
+              head -50 "$RUNNER_TEMP/links.txt"
+              echo '```'
+              echo
+            fi
             echo "Merge with **Create a merge commit**: a squash or rebase merge drops upstream's history and makes every later sync conflict."
             echo
             echo "<details><summary>Upstream commits</summary>"

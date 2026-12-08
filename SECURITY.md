@@ -14,7 +14,7 @@ Notes:
 
 **Do not open a public issue for a security vulnerability.**
 
-Sign in to GitHub and use the [private vulnerability report form](https://github.com/BaaRai/ARTEX/security/advisories/new). You can also reach it from the repository's **Security and quality** tab under **Advisories** → **Report a vulnerability**. This is the only reporting channel.
+Sign in to GitHub and use the [private vulnerability report form](https://github.com/cbk914/ARTEX-Galactus/security/advisories/new) of this fork. A vulnerability that also affects upstream ARTEX can be reported to upstream through [its form](https://github.com/BaaRai/ARTEX/security/advisories/new) <!-- fork-links: upstream -->. You can also reach the form from the repository's **Security and quality** tab under **Advisories** → **Report a vulnerability**. These forms are the only reporting channels.
 
 Please include:
 - A description of the vulnerability and its expected impact.

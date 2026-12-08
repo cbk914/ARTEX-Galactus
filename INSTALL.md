@@ -29,8 +29,8 @@ add it later in the UI.
 ## Option 1: one-click script, recommended
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/cbk914/ARTEX-Galactus.git
+cd ARTEX-Galactus
 ./install.sh
 ```
 
@@ -47,8 +47,8 @@ docker compose logs artex | grep "Setup token"
 ## Option 2: Docker Compose manual
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/cbk914/ARTEX-Galactus.git
+cd ARTEX-Galactus
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
 # set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
 # (openssl rand -hex 32)
@@ -120,8 +120,10 @@ not the console afterwards.
 
 - Prebuilt binaries and release archives: see [Installation](README.md#installation) options 3 and 5.
 - Build the binary from source: see option 4 in the same section.
-- Prebuilt GHCR images: `0.7.1` and later are published and pull anonymously; see
+- Prebuilt GHCR images (`ghcr.io/cbk914/artex-galactus*`): published for each release tag of this
+  fork, when [Releases](https://github.com/cbk914/ARTEX-Galactus/releases) lists one; see
   [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
+  Upstream's images do not contain this fork's changes.
 
 ## Troubleshooting
 
@@ -203,9 +205,10 @@ does not reset an existing password.
 
 ### The GHCR image cannot be pulled
 
-`ghcr.io/baarai/artex:0.7.1` pulls without GHCR credentials. A `denied` error means the tag is
-misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.1` or
-`latest`), or use the checkout build in [Option 2](#option-2-docker-compose-manual).
+Released `ghcr.io/cbk914/artex-galactus` images pull without GHCR credentials. A `denied` or
+`manifest unknown` error means the tag is misspelled or this fork has not published it: set
+`ARTEX_IMAGE_TAG` to a tag listed under [Releases](https://github.com/cbk914/ARTEX-Galactus/releases)
+(or `latest`), or use the checkout build in [Option 2](#option-2-docker-compose-manual).
 
 ## Update and back up
 

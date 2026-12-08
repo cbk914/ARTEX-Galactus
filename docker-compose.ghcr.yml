@@ -8,9 +8,12 @@
 # runner starts per task. A plain pull skips them, and the first task then fails
 # with "No such image".
 #
-# Set POSTGRES_PASSWORD in .env. The images default to 0.7.1: an upgrade is an
-# explicit ARTEX_IMAGE_TAG edit, not an implicit `pull` of a moving tag (set
-# ARTEX_IMAGE_TAG=latest to opt back into floating images). The image carries the
+# Set POSTGRES_PASSWORD and ARTEX_IMAGE_TAG in .env. The images are this fork's
+# releases (https://github.com/cbk914/ARTEX-Galactus/releases); there is no
+# default tag, so an upgrade is an explicit ARTEX_IMAGE_TAG edit, not an
+# implicit `pull` of a moving tag (ARTEX_IMAGE_TAG=latest floats). This file has
+# no Tor service: the panel runs in direct mode unless ARTEX_TOR_SOCKS_ADDR
+# points at a Tor SOCKS proxy (docs/security/NETWORK-MODE.md). The image carries the
 # built-in /app/skills; this file does not mount a host skills/ directory. To use
 # custom skills, copy them into a host directory and add
 # `- ./skills:/app/skills` to the artex volumes.
@@ -41,7 +44,7 @@ services:
     restart: unless-stopped
 
   artex:
-    image: ghcr.io/baarai/artex:${ARTEX_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/cbk914/artex-galactus:${ARTEX_IMAGE_TAG:?Set ARTEX_IMAGE_TAG in .env to a release tag}
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
     # or file capability may raise them back to root.
     security_opt:
@@ -106,7 +109,7 @@ services:
     restart: unless-stopped
 
   artex-runner:
-    image: ghcr.io/baarai/artex-runner:${ARTEX_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/cbk914/artex-galactus-runner:${ARTEX_IMAGE_TAG:?Set ARTEX_IMAGE_TAG in .env to a release tag}
     networks:
       - runner-net
     volumes:
@@ -119,8 +122,8 @@ services:
     environment:
       DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
-      ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-ghcr.io/baarai/artex-worker:${ARTEX_IMAGE_TAG:-0.7.1}}
-      ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-ghcr.io/baarai/artex-egress-proxy:${ARTEX_IMAGE_TAG:-0.7.1}}
+      ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-ghcr.io/cbk914/artex-galactus-worker:${ARTEX_IMAGE_TAG:?Set ARTEX_IMAGE_TAG in .env to a release tag}}
+      ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-ghcr.io/cbk914/artex-galactus-egress-proxy:${ARTEX_IMAGE_TAG:?Set ARTEX_IMAGE_TAG in .env to a release tag}}
       ARTEX_WORKSPACE_ROOT: /app/data/tasks
       ARTEX_HOST_WORKSPACE_ROOT: ${ARTEX_HOST_WORKSPACE_ROOT:-./data/tasks}
       ARTEX_AUDIT_ROOT: /app/data/egress-audit
@@ -141,11 +144,11 @@ services:
   # Images the runner instantiates per task. They are pulled with
   # `docker compose -f docker-compose.ghcr.yml --profile build-only pull`.
   artex-worker:
-    image: ghcr.io/baarai/artex-worker:${ARTEX_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/cbk914/artex-galactus-worker:${ARTEX_IMAGE_TAG:?Set ARTEX_IMAGE_TAG in .env to a release tag}
     profiles: ["build-only"]
 
   artex-egress-proxy:
-    image: ghcr.io/baarai/artex-egress-proxy:${ARTEX_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/cbk914/artex-galactus-egress-proxy:${ARTEX_IMAGE_TAG:?Set ARTEX_IMAGE_TAG in .env to a release tag}
     profiles: ["build-only"]
 
 networks:
