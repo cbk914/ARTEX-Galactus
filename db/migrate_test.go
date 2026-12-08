@@ -460,6 +460,7 @@ func TestLessonWithdrawnMigrationKeepsExistingEvidence(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
+	dropReplayedPolicies(t, d)
 	d.Close()
 
 	check := func(d *DB) {

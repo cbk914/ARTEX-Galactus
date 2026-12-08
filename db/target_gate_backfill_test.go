@@ -82,6 +82,7 @@ func TestTargetGateBackfillMigration0022(t *testing.T) {
 	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 22`); err != nil {
 		t.Fatalf("delete migration 22 marker: %v", err)
 	}
+	dropReplayedPolicies(t, d)
 	d.Close()
 
 	// Re-open: migration 0022 executes.

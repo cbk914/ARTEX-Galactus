@@ -47,6 +47,7 @@ func TestTaskScopeOperatorApprovalBackfillMigration0023(t *testing.T) {
 	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 23`); err != nil {
 		t.Fatalf("delete migration 23 marker: %v", err)
 	}
+	dropReplayedPolicies(t, d)
 	d.Close()
 
 	// Re-open so migration 0023 executes against the legacy rows.

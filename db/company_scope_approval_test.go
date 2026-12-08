@@ -35,6 +35,7 @@ func TestCompanyScopeApprovalBackfillMigration0025(t *testing.T) {
 			t.Fatalf("seed pre-0025 state (%s): %v", st, err)
 		}
 	}
+	dropReplayedPolicies(t, d)
 	d.Close()
 
 	d2, err := Open(dsn)
