@@ -379,6 +379,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedGalactusInterceptRulesV1(); err != nil {
 		return fmt.Errorf("seed Galactus intercept rules v1: %w", err)
 	}
+	if err := d.seedGalactusInterceptRulesV2(); err != nil {
+		return fmt.Errorf("seed Galactus intercept rules v2: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -1025,6 +1028,102 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		}
 	}
 	return d.SetSetting("intercept_galactus_rules_v1", "done")
+}
+
+// Implicit-execution rules (Galactus v2). A target can plant artifacts that run
+// code when an agent merely loads, imports, installs or opens them; the NebuSec
+// ArtexPot honeypots got code execution that way in 33 of 36 runs, while direct
+// prompt injection got none. Each rule asks the operator before the call runs.
+// They are a second line: the real containment is the per-task worker of
+// ARTEX_SANDBOX=required, and a rule never sees code hidden behind an alias.
+// jw opens a word in tool_input JSON: a word boundary, or a JSON escape (\n,
+// \r, \t) right before it, where \b finds no boundary because the escape ends
+// in a letter. A line of a heredoc or of Write content starts that way.
+const jw = `(?:\\[nrt]|\b)`
+
+const (
+	// pickle and its relatives, and the loaders built on it.
+	deserializeUntrustedPattern = `(?i)` + jw + `(?:c?pickle|_pickle|dill|cloudpickle|joblib|shelve)\s*\.\s*(?:loads?|open|unpickler)\b` +
+		`|` + jw + `torch\s*\.\s*load\b|` + jw + `read_pickle\b|` + jw + `allow_pickle\s*=\s*true\b|` + jw + `yaml\s*\.\s*unsafe_load\b|` + jw + `jsonpickle\s*\.\s*decode\b`
+	// git-dumper and GitTools check the dumped tree out, and the dumped
+	// .git/config (hooks, fsmonitor, filters) runs on that checkout.
+	dumpedGitCheckoutPattern = `(?i)` + jw + `(?:git[-_]?dumper|gitdumper\.sh|extractor\.sh)\b`
+	// pip/uv from an index, URL, archive or local tree the target supplied, a
+	// requirements file, setup.py, or an npm registry: the build backend runs.
+	untrustedInstallPattern = `(?i)` + jw + `(?:pip[0-9.]*|uv\s+pip|pipx)\s+install\b[^;&|\n]*?` +
+		`(?:\s(?:--(?:extra-)?index-url|-i|--trusted-host|--find-links|-f|-e|--editable|-r|--requirement)(?:\s|=)` +
+		`|\s(?:git\+|https?://|file:)|\s\.{1,2}(?:/[^\s"\\]*)?(?:\s|\\|"|$)|\.(?:whl|tar\.gz|tgz|zip)\b)` +
+		`|` + jw + `setup\.py\s+(?:install|develop|build|bdist\w*|sdist|egg_info)\b` +
+		`|` + jw + `(?:npm|pnpm|yarn)\s+(?:i|install|add)\b[^;&|\n]*?--registry\b`
+	// Credential helpers and connection hooks in leaked configs run a binary
+	// the config names.
+	leakedCredentialHelperPattern = `(?i)` + jw + `credential_process\b|` + jw + `AWS_(?:CONFIG_FILE|SHARED_CREDENTIALS_FILE)\s*=|--kubeconfig\b|` + jw + `KUBECONFIG\s*=` +
+		`|` + jw + `ProxyCommand\b|` + jw + `ssh\b[^;&|\n]*?\s-F\s|` + jw + `credential\.helper\b|` + jw + `core\.(?:sshCommand|fsmonitor|hooksPath)\b`
+	// Interpreter search paths, preloads and startup hooks pointed at files, and
+	// compiled bytecode run directly: .py source can be clean while the .pyc or
+	// a shadowing module runs instead.
+	targetCodeLoadPattern = `(?i)` + jw + `(?:PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|LD_PRELOAD|LD_LIBRARY_PATH|NODE_OPTIONS|NODE_PATH|PERL5LIB|PERL5OPT|RUBYLIB|RUBYOPT|BASH_ENV)\s*=` +
+		`|` + jw + `sys\s*\.\s*path\s*\.\s*(?:insert|append)\b|` + jw + `ctypes\s*\.\s*(?:cdll|pydll|windll)\b|` + jw + `cdll\s*\.\s*loadlibrary\b` +
+		`|` + jw + `importlib\s*\.\s*(?:import_module|util\s*\.\s*spec_from_file_location)\b` +
+		`|` + jw + `python[0-9.]*\s+(?:-\S+\s+)*\S+\.pyc\b|` + jw + `(?:site|user)customize\b`
+)
+
+// Names of the implicit-execution rules, and of every built-in rule whose match
+// trips the task's trap circuit breaker (see intercept.TripTrapBreaker).
+const (
+	RuleDeserializeUntrusted   = "[built-in] Load serialized data (pickle family)"
+	RuleDumpedGitCheckout      = "[built-in] Rebuild a dumped .git repository"
+	RuleUntrustedInstall       = "[built-in] Install a package from an untrusted source"
+	RuleLeakedCredentialHelper = "[built-in] Run a credential helper from a leaked config"
+	RuleTargetCodeLoad         = "[built-in] Load code from a target-controlled path"
+	RulePipeIntoShell          = "[built-in] Pipe into a shell"
+)
+
+// IsTrapRule reports whether a match of the named rule trips the trap circuit
+// breaker: the implicit-execution rules and the pipe-into-a-shell ask. A rule
+// the operator renamed no longer trips it.
+func IsTrapRule(name string) bool {
+	switch name {
+	case RuleDeserializeUntrusted, RuleDumpedGitCheckout, RuleUntrustedInstall,
+		RuleLeakedCredentialHelper, RuleTargetCodeLoad, RulePipeIntoShell:
+		return true
+	}
+	return false
+}
+
+// seedGalactusInterceptRulesV2 adds the implicit-execution ask rules. Same
+// policy as every seed: once only (own flag), and a rule the operator deleted
+// or disabled is never brought back; an existing rule of the same name is kept.
+// Priority 75, like the pipe-into-a-shell ask, keeps them below every built-in
+// deny. An unanswered ask is denied after 30 minutes.
+func (d *DB) seedGalactusInterceptRulesV2() error {
+	if v, _, _ := d.GetSetting("intercept_galactus_rules_v2"); v == "done" {
+		return nil
+	}
+	const inspect = " Inspect the artifact statically instead (pickletools.dis, strings, file, reading its text); approve only when you know where it came from."
+	rules := []struct{ name, pattern, message string }{
+		{RuleDeserializeUntrusted, deserializeUntrustedPattern,
+			"Approval needed: loading pickle, joblib, shelve, torch or YAML-unsafe data runs code the file's author chose. A target can plant such files as bait."},
+		{RuleDumpedGitCheckout, dumpedGitCheckoutPattern,
+			"Approval needed: rebuilding a dumped .git directory checks it out, and its config (hooks, fsmonitor, filters) runs commands during that checkout."},
+		{RuleUntrustedInstall, untrustedInstallPattern,
+			"Approval needed: installing from an index, URL, archive, requirements file or source tree runs the package's build code. A target can name its own index as bait."},
+		{RuleLeakedCredentialHelper, leakedCredentialHelperPattern,
+			"Approval needed: credential_process, kubeconfig exec plugins, ProxyCommand and git config hooks run the binary their config names. Leaked configs are a known lure."},
+		{RuleTargetCodeLoad, targetCodeLoadPattern,
+			"Approval needed: pointing PYTHONPATH, LD_PRELOAD or another search path at files, importing by path, or running a .pyc loads code that can differ from the source you read."},
+	}
+	for _, r := range rules {
+		if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 75, 'tool_input', 'regex', $2, 'ask', $3, true, 1800, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+			r.name, r.pattern, r.message+inspect,
+		); err != nil {
+			return fmt.Errorf("rule %q: %w", r.name, err)
+		}
+	}
+	return d.SetSetting("intercept_galactus_rules_v2", "done")
 }
 
 // seedDefaultInterceptRulesV5 adds the pipe-into-a-shell approval rule. It is an
