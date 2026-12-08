@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/hook"
 )
@@ -41,6 +42,9 @@ type Guard struct {
 	interceptor *intercept.Interceptor // optional; nil disables user-configured rules
 	targetOnly  bool                   // planner / main agent: built-in deny rules and target gate only, no user rules, no judge, no audit ring
 	gate        targetGate             // the target gate; nil without an interceptor
+	// ask waits for the operator's answer to an ask; nil uses the interceptor's
+	// HandleAsk. A test seam: HandleAsk needs a database.
+	ask func(ctx context.Context, convID int64, dec intercept.Decision, tool string, input []byte) bool
 }
 
 // New creates a Guard without user-configured intercept rules (used for pentest
@@ -181,7 +185,14 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 	// approval, in the target-only guard too; see intercept.MatchPersistence.
 	persist := g.interceptor != nil && intercept.IsPersistenceTool(ev.ToolName)
 	innerPersist := g.interceptor != nil && wrapped && intercept.IsPersistenceTool(innerTool)
-	if !rules && !innerRules && !gated && !persist && !innerPersist {
+	// The trap circuit breaker applies to every guard of the task, the planner's
+	// and the main agent's too: once tripped, each command-running call waits
+	// for the operator.
+	taskID, agentName := intercept.TaskFromContext(ctx)
+	breakerTool := g.interceptor != nil && taskID != "" && intercept.IsTrapBreakerTool(ev.ToolName)
+	trip, tripped := intercept.TrapBreakerState(taskID)
+	tripped = tripped && breakerTool
+	if !rules && !innerRules && !gated && !persist && !innerPersist && !tripped {
 		return hook.Result{}
 	}
 	ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
@@ -210,6 +221,21 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 			dec, _ := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
 			d.consider(dec, ev.ToolName, ev.Input, true)
 		}
+	}
+	// A match of an implicit-execution rule trips the task's breaker, whatever
+	// the operator then answers: the target served something that runs code
+	// when loaded, and the task's other agents must not load it meanwhile.
+	if d.ok && taskID != "" && d.dec.Action != "allow" && db.IsTrapRule(d.dec.RuleName) {
+		reason := d.dec.RuleName + " matched a " + d.tool + " call"
+		if cmd != "" {
+			reason += ": " + cmd
+		}
+		if t, _ := intercept.TripTrapBreaker(ctx, taskID, "rule", agentName, d.dec.RuleName, reason); breakerTool {
+			trip, tripped = t, true
+		}
+	}
+	if tripped {
+		d.consider(intercept.TrapBreakerDecision(trip), ev.ToolName, ev.Input, true)
 	}
 	dec := d.dec
 	if dec.Action == "deny" {
@@ -250,7 +276,11 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 	}
 	if ask != nil {
 		convID := intercept.ConvIDFromContext(ctx)
-		if !g.interceptor.HandleAsk(ctx, convID, dec, d.tool, d.input) {
+		askFn := g.interceptor.HandleAsk
+		if g.ask != nil {
+			askFn = g.ask
+		}
+		if !askFn(ctx, convID, dec, d.tool, d.input) {
 			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
 		}
 	}

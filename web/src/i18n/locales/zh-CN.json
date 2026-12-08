@@ -2864,5 +2864,10 @@
   "decisions from egress.jsonl": "egress.jsonl 中的决策",
   "The per-task audit file is not being written yet.": "任务的审计文件尚未写入。",
   "No decisions recorded yet.": "尚未记录任何决策。",
-  "Older entries are not shown.": "更早的条目未显示。"
+  "Older entries are not shown.": "更早的条目未显示。",
+  "Trap circuit breaker tripped": "陷阱熔断器已触发",
+  "Every command of this task waits for your approval until you reset the breaker.": "在你重置熔断器之前，此任务的每条命令都需等待你的批准。",
+  "Reset breaker": "重置熔断器",
+  "Breaker reset. The task's commands run under the ordinary rules again.": "熔断器已重置。任务的命令重新按常规规则运行。",
+  "Failed to reset the breaker.": "重置熔断器失败。"
 }

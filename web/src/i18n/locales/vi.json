@@ -2864,5 +2864,10 @@
   "decisions from egress.jsonl": "quyết định từ egress.jsonl",
   "The per-task audit file is not being written yet.": "Tệp kiểm toán của nhiệm vụ chưa được ghi.",
   "No decisions recorded yet.": "Chưa ghi nhận quyết định nào.",
-  "Older entries are not shown.": "Các mục cũ hơn không được hiển thị."
+  "Older entries are not shown.": "Các mục cũ hơn không được hiển thị.",
+  "Trap circuit breaker tripped": "Cầu dao bẫy đã ngắt",
+  "Every command of this task waits for your approval until you reset the breaker.": "Mọi lệnh của tác vụ này đều chờ bạn phê duyệt cho đến khi bạn đặt lại cầu dao.",
+  "Reset breaker": "Đặt lại cầu dao",
+  "Breaker reset. The task's commands run under the ordinary rules again.": "Đã đặt lại cầu dao. Các lệnh của tác vụ lại chạy theo quy tắc thông thường.",
+  "Failed to reset the breaker.": "Không thể đặt lại cầu dao."
 }

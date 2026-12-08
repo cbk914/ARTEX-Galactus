@@ -123,6 +123,7 @@ import type {
   TrafficResp,
   TrafficStreamDirection,
   TrafficStreamPage,
+  TrapTrip,
   UsageStats,
   WorkspaceFile,
   WorkspaceListing,
@@ -576,6 +577,9 @@ export const api = {
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).
   addTaskScope: (id: string, kind: string, value: string, reason?: string) =>
     post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
+  // Trap circuit breaker of this task: tripped state and its first reason; DELETE resets it.
+  trapBreaker: (id: string) => get<{ tripped: boolean; trip?: TrapTrip }>(`/tasks/${id}/trap-breaker`),
+  resetTrapBreaker: (id: string) => del<{ tripped: boolean; was_tripped: boolean }>(`/tasks/${id}/trap-breaker`),
   // Delete one test scope row of this task.
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).

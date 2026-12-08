@@ -517,6 +517,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
 		taskUserAgents: cfg.TaskUserAgents,
 	}
+	// The trap circuit breaker keeps its per-task state in the settings table.
+	intercept.SetTrapBreakerStore(pg)
 	// Load the global egress proxy before starting listeners so a read error
 	// fails closed instead of silently serving direct egress.
 	if err := m.loadGlobalProxy(pg); err != nil {
@@ -1938,6 +1940,11 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 		}
 	}
 	m.forgetTask(id, n)
+	// A deleted task's id is not reused, but its breaker row would stay in the
+	// settings table forever.
+	if _, err := intercept.ResetTrapBreaker(id); err != nil {
+		finalizeErrs = append(finalizeErrs, err)
+	}
 	if err := errors.Join(finalizeErrs...); err != nil {
 		return result, &taskDeleteCommittedError{err: err}
 	}

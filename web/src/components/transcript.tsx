@@ -98,6 +98,10 @@ function groupSteps(steps: Activity[], chat: boolean): Group[] {
       out.push({ type: "round", key: s.seq, label: s.summary || t("New round") }); // planner round boundary
       continue;
     }
+    if (s.kind === "trap_breaker") {
+      out.push({ type: "round", key: s.seq, label: s.summary || t("Trap circuit breaker tripped") });
+      continue;
+    }
     if (s.kind === "intercept_request") {
       out.push({ type: "intercept", key: s.seq, step: s });
       continue;

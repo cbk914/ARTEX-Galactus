@@ -2864,5 +2864,10 @@
   "decisions from egress.jsonl": "décisions issues de egress.jsonl",
   "The per-task audit file is not being written yet.": "Le fichier d'audit de la tâche n'est pas encore écrit.",
   "No decisions recorded yet.": "Aucune décision enregistrée pour l'instant.",
-  "Older entries are not shown.": "Les entrées plus anciennes ne sont pas affichées."
+  "Older entries are not shown.": "Les entrées plus anciennes ne sont pas affichées.",
+  "Trap circuit breaker tripped": "Disjoncteur de piège déclenché",
+  "Every command of this task waits for your approval until you reset the breaker.": "Chaque commande de cette tâche attend votre approbation jusqu'à ce que vous réarmiez le disjoncteur.",
+  "Reset breaker": "Réarmer le disjoncteur",
+  "Breaker reset. The task's commands run under the ordinary rules again.": "Disjoncteur réarmé. Les commandes de la tâche suivent de nouveau les règles habituelles.",
+  "Failed to reset the breaker.": "Échec du réarmement du disjoncteur."
 }

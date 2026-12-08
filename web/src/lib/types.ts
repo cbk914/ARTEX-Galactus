@@ -661,7 +661,19 @@ export type ActivityKind =
   | "native_http_response_id" // archived native HTTP observation
   | "llm_switch" // automatic/manual task-level LLM switch
   | "llm_failover" // task-level provider switch / chain exhaustion audit event
-  | "intercept_request"; // user-approval request from the intercept layer
+  | "intercept_request" // user-approval request from the intercept layer
+  | "trap_breaker"; // the task's trap circuit breaker tripped (rendered as a divider)
+
+// TrapTrip mirrors intercept.TrapTrip: why the task's trap circuit breaker tripped first.
+export interface TrapTrip {
+  task_id: string;
+  source: "rule" | "agent";
+  agent?: string;
+  rule?: string;
+  reason: string;
+  at: number;
+  reports: number;
+}
 
 // ChatAttachment is an uploaded file. Isolated task uploads carry a server-owned id.
 export interface ChatAttachment {

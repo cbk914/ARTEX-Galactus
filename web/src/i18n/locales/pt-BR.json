@@ -2864,5 +2864,10 @@
   "decisions from egress.jsonl": "decisões de egress.jsonl",
   "The per-task audit file is not being written yet.": "O arquivo de auditoria da tarefa ainda não está sendo gravado.",
   "No decisions recorded yet.": "Nenhuma decisão registrada ainda.",
-  "Older entries are not shown.": "Entradas mais antigas não são exibidas."
+  "Older entries are not shown.": "Entradas mais antigas não são exibidas.",
+  "Trap circuit breaker tripped": "Disjuntor de armadilha acionado",
+  "Every command of this task waits for your approval until you reset the breaker.": "Cada comando desta tarefa aguarda sua aprovação até você redefinir o disjuntor.",
+  "Reset breaker": "Redefinir disjuntor",
+  "Breaker reset. The task's commands run under the ordinary rules again.": "Disjuntor redefinido. Os comandos da tarefa voltam a seguir as regras normais.",
+  "Failed to reset the breaker.": "Falha ao redefinir o disjuntor."
 }

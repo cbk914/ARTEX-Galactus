@@ -2864,5 +2864,10 @@
   "decisions from egress.jsonl": "egress.jsonl içindeki kararlar",
   "The per-task audit file is not being written yet.": "Görev denetim dosyası henüz yazılmıyor.",
   "No decisions recorded yet.": "Henüz karar kaydedilmedi.",
-  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor."
+  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor.",
+  "Trap circuit breaker tripped": "Tuzak devre kesicisi devreye girdi",
+  "Every command of this task waits for your approval until you reset the breaker.": "Kesiciyi sıfırlayana kadar bu görevin her komutu onayınızı bekler.",
+  "Reset breaker": "Kesiciyi sıfırla",
+  "Breaker reset. The task's commands run under the ordinary rules again.": "Kesici sıfırlandı. Görevin komutları yeniden olağan kurallara göre çalışıyor.",
+  "Failed to reset the breaker.": "Kesici sıfırlanamadı."
 }
