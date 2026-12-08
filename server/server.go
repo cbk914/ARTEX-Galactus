@@ -102,6 +102,10 @@ type Server struct {
 	// the production keys. Tests set unique keys so a shared database is left alone.
 	authHashKey    string
 	authVersionKey string
+	// sessions backs session tokens; nil uses m.pg (sessionStore). sessCache
+	// limits session row reads and last_seen_at writes.
+	sessions  sessionStore
+	sessCache sessionCache
 
 	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
 	// production (strict public-only default; only exact host:port entries in
@@ -4936,6 +4940,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 				emit(a)
 			})
 			gctx = intercept.WithTargetScope(gctx, t.targetScope(intercept.DefaultTargetWaitBound))
+			gctx = s.engine.withTaskSandbox(gctx, t.ID)
 			s.engine.BeginLLMCall(t.ID)
 			out, err := ma.Chat(gctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, agentMsg, t.TargetGuard.Hooks(), emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
 			s.engine.EndLLMCall(t.ID)

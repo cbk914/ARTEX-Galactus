@@ -31,7 +31,7 @@ func (s *bearerSessionRevocationsStub) RevokeSession(token string, _ time.Time) 
 // A revocation store that cannot answer must not be read as "not revoked": the
 // session is refused, and so is a session without a store when one is required.
 func TestBearerSessionRevocationReadFailureFailsClosed(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &bearerSessionRevocationsStub{err: errors.New("database unavailable")}}
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &bearerSessionRevocationsStub{err: errors.New("database unavailable")}}
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
@@ -49,12 +49,14 @@ func TestBearerSessionRevocationReadFailureFailsClosed(t *testing.T) {
 // Two sessions issued in the same second must not share a token: the random
 // identifier gives every session its own name in the revocation ledger.
 func TestBearerSessionsHaveDistinctIdentifiers(t *testing.T) {
-	key := []byte("0123456789abcdef0123456789abcdef")
-	first, err := signJWT(key)
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef")}
+	key := s.jwtKey
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+	first, err := s.issueSession(req, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := signJWT(key)
+	second, err := s.issueSession(req, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +65,7 @@ func TestBearerSessionsHaveDistinctIdentifiers(t *testing.T) {
 	}
 	for _, token := range []string{first, second} {
 		claims, ok := parseSessionClaims(token, key)
-		if !ok || len(claims.ID) != 32 {
+		if !ok || claims.ID == "" || legacySessionID(claims.ID) {
 			t.Fatal("new session lacks its random identifier")
 		}
 	}
@@ -77,7 +79,7 @@ func TestLoginReturnsBearerTokenWithoutSessionCookie(t *testing.T) {
 		t.Fatal(err)
 	}
 	getSnapshot := func(string, string) (string, bool, int64, error) { return string(hash), true, 0, nil }
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
 	r := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`))
 	w := httptest.NewRecorder()
 	s.login(w, r, getSnapshot)
@@ -101,7 +103,7 @@ func TestLoginReturnsBearerTokenWithoutSessionCookie(t *testing.T) {
 // Logout revokes the bearer token before the client drops its copy, so a token
 // that was copied stops working at once.
 func TestLogoutRevokesTheBearerToken(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &bearerSessionRevocationsStub{tokens: make(map[string]bool)}}
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &bearerSessionRevocationsStub{tokens: make(map[string]bool)}}
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)

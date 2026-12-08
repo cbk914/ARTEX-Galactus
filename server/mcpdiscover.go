@@ -26,6 +26,11 @@ func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege, taskIs
 	if taskIsolation {
 		return nil, fmt.Errorf("MCP is unavailable while campaign isolation is active: sandbox-backed MCP transport is required")
 	}
+	if sandboxBlocksStdioMCP(m) {
+		// ARTEX_SANDBOX=required: the stdio server runs in the task's own
+		// container through the runner, never on the panel.
+		return connectTaskMCP(ctx, m)
+	}
 	switch m.Transport {
 	case "stdio":
 		if m.Command == "" {
@@ -57,8 +62,8 @@ func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege, taskIs
 
 // sandboxBlocksStdioMCP reports whether this stdio MCP must not run on the
 // panel. In ARTEX_SANDBOX=required the panel never starts agent-controlled
-// local processes: stdio MCP servers stay unavailable until the per-task
-// runner hosts them. HTTP and SSE MCP clients are platform-owned transports and
+// local processes: task stdio calls go to the runner; global discovery has no
+// task workspace and stays refused. HTTP and SSE are platform-owned transports and
 // keep their existing checks.
 func sandboxBlocksStdioMCP(m *db.MCPServer) bool {
 	return agent.SandboxRequired() && (m.Transport == "" || m.Transport == "stdio")
@@ -68,7 +73,7 @@ func sandboxBlocksStdioMCP(m *db.MCPServer) bool {
 // names to mcp_tools_cache so the UI shows them without a live connection.
 func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error {
 	if sandboxBlocksStdioMCP(m) {
-		return fmt.Errorf("stdio MCP servers are not started on the panel while ARTEX_SANDBOX=required; use an HTTP/SSE MCP server or set ARTEX_SANDBOX=off")
+		return fmt.Errorf("stdio MCP servers are not started on the panel while ARTEX_SANDBOX=required; configure an administrator MCP runtime profile on the runner; discovery takes place in a task")
 	}
 	cl, err := connectMCP(ctx, m, s.execPriv, s.taskSandboxes != nil)
 	if err != nil {

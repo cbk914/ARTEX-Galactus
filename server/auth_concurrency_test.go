@@ -17,7 +17,7 @@ func TestLoginCannotSignOldPasswordAtNewVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
 	s.applyPasswordVersion(1)
 	hashRead := make(chan struct{})
 	rotated := make(chan struct{})
@@ -54,7 +54,7 @@ func TestLoginCannotSignOldPasswordAtNewVersion(t *testing.T) {
 }
 
 func TestPasswordVersionDoesNotRegressWhenRotationsFinishOutOfOrder(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef")}
 	s.applyPasswordVersion(1)
 	s.applyPasswordVersion(3)
 	s.applyPasswordVersion(2)

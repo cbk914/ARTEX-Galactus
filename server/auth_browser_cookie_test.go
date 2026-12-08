@@ -23,7 +23,7 @@ func (s *sessionRevocationsStub) IsSessionRevoked(token string) (bool, error) {
 }
 
 func TestSessionRevocationReadFailureFailsClosed(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &sessionRevocationsStub{err: errors.New("database unavailable")}}
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &sessionRevocationsStub{err: errors.New("database unavailable")}}
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
@@ -47,12 +47,14 @@ func (s *sessionRevocationsStub) RevokeSession(token string, _ time.Time) error 
 }
 
 func TestNewSessionsHaveDistinctIdentifiers(t *testing.T) {
-	key := []byte("0123456789abcdef0123456789abcdef")
-	first, err := signJWT(key)
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef")}
+	key := s.jwtKey
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+	first, err := s.issueSession(req, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := signJWT(key)
+	second, err := s.issueSession(req, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +63,7 @@ func TestNewSessionsHaveDistinctIdentifiers(t *testing.T) {
 	}
 	for _, token := range []string{first, second} {
 		claims, ok := parseSessionClaims(token, key)
-		if !ok || len(claims.ID) != 32 {
+		if !ok || claims.ID == "" || legacySessionID(claims.ID) {
 			t.Fatal("new session lacks its random identifier")
 		}
 	}
@@ -102,7 +104,7 @@ func TestBrowserLoginIssuesServerCookieWithoutTokenBody(t *testing.T) {
 		{name: "public proxy HTTPS", url: "http://console.example/api/auth/login", origin: "http://console.example", secure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
+			s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
 			r := httptest.NewRequest(http.MethodPost, tc.url, strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`))
 			r.Header.Set("Origin", tc.origin)
 			r.Header.Set("X-ARTEX-Browser-Session", "1")
@@ -130,7 +132,7 @@ func TestBrowserLoginIssuesServerCookieWithoutTokenBody(t *testing.T) {
 	}
 
 	// Existing API clients keep their bearer response and receive no browser cookie.
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
 	r := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`))
 	w := httptest.NewRecorder()
 	s.login(w, r, getSnapshot)
@@ -143,7 +145,7 @@ func TestBrowserLoginIssuesServerCookieWithoutTokenBody(t *testing.T) {
 }
 
 func TestBrowserSessionUpgradeLogoutAndLocalStreamCORS(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &sessionRevocationsStub{tokens: make(map[string]bool)}}
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &sessionRevocationsStub{tokens: make(map[string]bool)}}
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
@@ -249,7 +251,7 @@ func TestBrowserSessionUpgradeLogoutAndLocalStreamCORS(t *testing.T) {
 
 func TestBrowserMigrationRequiresDurableRevocationBeforeCookie(t *testing.T) {
 	store := &sessionRevocationsStub{tokens: make(map[string]bool), revokeErr: errors.New("database unavailable")}
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: store}
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: store}
 	legacy, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
@@ -273,7 +275,7 @@ func TestBrowserMigrationRequiresDurableRevocationBeforeCookie(t *testing.T) {
 
 func TestLegacyBrowserCookieRequiresDurableRevocation(t *testing.T) {
 	store := &sessionRevocationsStub{tokens: make(map[string]bool), revokeErr: errors.New("database unavailable")}
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: store}
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: store}
 	legacy, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
@@ -298,7 +300,7 @@ func TestLegacyBrowserCookieRequiresDurableRevocation(t *testing.T) {
 }
 
 func TestBrowserSessionRetiresSeparateLegacyCookie(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &sessionRevocationsStub{tokens: make(map[string]bool)}}
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &sessionRevocationsStub{tokens: make(map[string]bool)}}
 	current, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
@@ -319,7 +321,7 @@ func TestBrowserSessionRetiresSeparateLegacyCookie(t *testing.T) {
 }
 
 func TestBrowserLogoutRevokesBothCookieTokens(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &sessionRevocationsStub{tokens: make(map[string]bool)}}
+	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), revocations: &sessionRevocationsStub{tokens: make(map[string]bool)}}
 	current, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
