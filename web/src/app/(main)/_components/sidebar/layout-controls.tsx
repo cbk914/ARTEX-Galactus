@@ -34,7 +34,7 @@ export function LayoutControls({
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly side?: "right" | "top";
+  readonly side?: "right" | "top" | "bottom";
   readonly children: ReactNode;
 }) {
   const [version, setVersion] = useState("");

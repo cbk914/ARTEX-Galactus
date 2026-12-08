@@ -4,16 +4,21 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { usePathname } from "next/navigation";
 
-import { X } from "lucide-react";
+import { Settings, X } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { cn } from "@/lib/utils";
 
+import { AccountSwitcher } from "./sidebar/account-switcher";
+import { LayoutControls } from "./sidebar/layout-controls";
 import { SearchDialog } from "./sidebar/search-dialog";
+import { ThemeSwitcher } from "./sidebar/theme-switcher";
 import { TargetGatePostureBanner } from "./target-gate-posture-banner";
 
 // Task detail pages stay as-is: they bring their own header/Tabs and padding, so no extra global header or padding is stacked here.
@@ -36,6 +41,11 @@ const UPDATE_DISMISSED_KEY = "artex-update-dismissed";
 
 export function MainContent({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const currentUser = useCurrentUser();
+  // Top-bar controls (fork): upstream moved them into the sidebar profile menu;
+  // this fork keeps them in the top right corner as well.
+  const [version, setVersion] = useState("");
+  const [prefsOpen, setPrefsOpen] = useState(false);
   // Only set when the backend has the opt-in update check on (ARTEX_UPDATE_CHECK) and found a newer release.
   const [latest, setLatest] = useState("");
   // Set when the server started with agent isolation degraded (server/isolation.go): the self-test failure.
@@ -46,6 +56,11 @@ export function MainContent({ children }: { children: ReactNode }) {
     api
       .health()
       .then((h) => {
+        const v = (h.version ?? "").replace(/^v(?=\d)/, "");
+        // A local "dev" build still identifies its source revision when the Go
+        // VCS stamp (or -X main.revision) is present.
+        const commit = h.build?.commit ?? "";
+        setVersion(v === "dev" && commit ? `${v} (${commit.slice(0, 7)})` : v);
         const l = h.latest_version ?? "";
         setLatest(l && getLocalStorageValue(UPDATE_DISMISSED_KEY) !== l ? l : "");
         setDegraded(h.isolation?.mode === "degraded" ? (h.isolation.reason ?? "") : null);
@@ -130,6 +145,20 @@ export function MainContent({ children }: { children: ReactNode }) {
               className="mx-2 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center"
             />
             <SearchDialog />
+          </div>
+          <div className="flex items-center gap-2">
+            {version && (
+              <span className="hidden font-medium text-muted-foreground text-xs tabular-nums sm:inline">
+                {t("Version · {version}", { version })}
+              </span>
+            )}
+            <LayoutControls open={prefsOpen} onOpenChange={setPrefsOpen} side="bottom">
+              <Button size="icon" variant="outline" aria-label={t("Preferences")} onClick={() => setPrefsOpen(true)}>
+                <Settings />
+              </Button>
+            </LayoutControls>
+            <ThemeSwitcher />
+            <AccountSwitcher user={currentUser} />
           </div>
         </div>
       </header>
