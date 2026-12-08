@@ -41,6 +41,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("[egress-proxy] invalid scope policy: %v", err)
 	}
+	if torAddr := strings.TrimSpace(os.Getenv("ARTEX_TOR_SOCKS_ADDR")); torAddr != "" {
+		policy.Resolver = sandbox.NewTorResolver(torAddr)
+		policy.Dialer = sandbox.NewTorDialer(torAddr)
+		log.Printf("[egress-proxy] task egress routed through Tor SOCKS %s", torAddr)
+	}
 	// Ranges no scope may open, set by both backends (loopback, link-local,
 	// metadata; cluster ranges, or the Docker networks and bridge gateways).
 	for _, c := range sandbox.ParseCSV(os.Getenv("ARTEX_NEVER_CIDRS")) {

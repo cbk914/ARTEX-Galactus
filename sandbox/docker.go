@@ -42,6 +42,9 @@ type DockerConfig struct {
 	// upstream, per-request DNS overhead can exceed the egress proxy's
 	// resolve budget; explicit servers keep it low.
 	TaskDNS []string
+	// TorSocksAddr routes policy-approved task egress through Tor. Empty keeps
+	// the direct dialer for compatibility and tests.
+	TorSocksAddr string
 	// Instance separates runners that share one Docker engine, such as a test
 	// stack next to a deployment. Every container and task network the runner
 	// creates carries it as LabelInstance and the container names include it,
@@ -784,6 +787,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 				fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
 				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
 				"ARTEX_NEVER_CIDRS=" + never,
+				"ARTEX_TOR_SOCKS_ADDR=" + b.cfg.TorSocksAddr,
 			},
 			"Labels": b.runnerLabels(map[string]string{
 				LabelTask:      taskID,

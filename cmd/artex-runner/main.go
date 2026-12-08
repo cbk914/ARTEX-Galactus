@@ -80,6 +80,7 @@ func buildBackend() (sandbox.Backend, error) {
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
+			TorSocksAddr:      strings.TrimSpace(os.Getenv("ARTEX_TOR_SOCKS_ADDR")),
 			Instance:          instance,
 		}), nil
 	case sandbox.BackendKubernetes:

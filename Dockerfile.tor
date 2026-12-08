@@ -1,0 +1,10 @@
+FROM alpine:3.22@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+RUN apk add --no-cache tor netcat-openbsd \
+    && printf 'SocksPort 0.0.0.0:9050\nSocksPolicy accept 0.0.0.0/0\nDataDirectory /var/lib/tor\n' \
+       > /etc/tor/torrc \
+    && mkdir -p /var/lib/tor \
+    && chown -R tor:tor /var/lib/tor
+USER tor
+VOLUME ["/var/lib/tor"]
+EXPOSE 9050
+ENTRYPOINT ["/usr/bin/tor", "-f", "/etc/tor/torrc"]
