@@ -17,23 +17,23 @@ func TestLoginCannotSignOldPasswordAtNewVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
+	store := newMemSessions()
+	store.users["artex"].PasswordHash = string(oldHash)
+	s := &Server{sessions: store, jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
 	s.applyPasswordVersion(1)
 	hashRead := make(chan struct{})
 	rotated := make(chan struct{})
-	getSnapshot := func(hashKey, versionKey string) (string, bool, int64, error) {
-		if hashKey != authPassKey || versionKey != authPwdVersionKey {
-			t.Fatalf("unexpected setting keys %q, %q", hashKey, versionKey)
-		}
+	// login reads the password version before it reads the user; onUser fires
+	// during the user read, so the rotation below lands after the version read.
+	store.onUser = func(string) {
 		close(hashRead)
 		<-rotated
-		return string(oldHash), true, 1, nil
 	}
 	w := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.login(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"old-password-1"}`)), getSnapshot)
+		s.login(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"old-password-1"}`)))
 	}()
 	<-hashRead
 	s.applyPasswordVersion(2)

@@ -51,6 +51,7 @@ func parseDNSList(v string) []string {
 func buildBackend() (sandbox.Backend, error) {
 	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
 	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
+	keysRoot := envOr(sandbox.EnvKeysRoot, sandbox.DefaultKeysRoot)
 	workerImage := envOr(sandbox.EnvWorkerImage, sandbox.DefaultWorkerImage)
 	proxyImage := envOr(sandbox.EnvProxyImage, sandbox.DefaultProxyImage)
 
@@ -78,11 +79,15 @@ func buildBackend() (sandbox.Backend, error) {
 			HostWorkspaceRoot: envOr("ARTEX_HOST_WORKSPACE_ROOT", wsRoot),
 			AuditRoot:         auditRoot,
 			HostAuditRoot:     envOr("ARTEX_HOST_AUDIT_ROOT", auditRoot),
+			KeysRoot:          keysRoot,
+			HostKeysRoot:      envOr("ARTEX_HOST_KEYS_ROOT", keysRoot),
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
 			TorSocksAddr:      netroute.TorAddr(), // empty unless in Tor mode (netroute)
 			Instance:          instance,
+			CaptureUpstream:   strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)),
+			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
 		}), nil
 	case sandbox.BackendKubernetes:
 		if strings.TrimSpace(os.Getenv(sandbox.EnvRunnerInstance)) != "" {

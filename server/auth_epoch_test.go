@@ -68,6 +68,7 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
 	})
+	defer clearArtexPassword(t, m)()
 
 	s.setupToken = "setup-ok"
 	initBody := `{"password":"correct-horse-1","setup_token":"setup-ok"}`
@@ -153,16 +154,8 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	s.authLogin(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-2"}`)))
-	if w.Code != 503 {
-		t.Fatalf("login with corrupt password version: status=%d want 503 body=%s", w.Code, w.Body.String())
-	}
-	if _, err := m.pg.Exec(`UPDATE settings SET value=$1 WHERE key=$2`, fmt.Sprint(before), s.authVersionKey); err != nil {
-		t.Fatal(err)
-	}
-	w = httptest.NewRecorder()
-	s.authLogin(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-2"}`)))
 	if w.Code != 200 {
-		t.Fatalf("old password after repairing the failed-save fixture: status=%d body=%s", w.Code, w.Body.String())
+		t.Fatalf("old password after a failed save: status=%d body=%s", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
 	s.authLogin(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-3"}`)))
@@ -226,6 +219,7 @@ func TestLoginRereadsPasswordVersionWhenUnreadable(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
 	})
+	defer clearArtexPassword(t, m)()
 	s.setupToken = "setup-ok"
 	w := httptest.NewRecorder()
 	s.authInit(w, httptest.NewRequest("POST", "/api/auth/init", strings.NewReader(`{"password":"correct-horse-1","setup_token":"setup-ok"}`)))

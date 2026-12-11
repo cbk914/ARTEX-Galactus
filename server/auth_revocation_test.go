@@ -52,11 +52,11 @@ func TestBearerSessionsHaveDistinctIdentifiers(t *testing.T) {
 	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef")}
 	key := s.jwtKey
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
-	first, err := s.issueSession(req, 0)
+	first, err := s.issueSession(req, artexUser(t, s), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.issueSession(req, 0)
+	second, err := s.issueSession(req, artexUser(t, s), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,11 +78,12 @@ func TestLoginReturnsBearerTokenWithoutSessionCookie(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	getSnapshot := func(string, string) (string, bool, int64, error) { return string(hash), true, 0, nil }
-	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
+	store := newMemSessions()
+	store.users["artex"].PasswordHash = string(hash)
+	s := &Server{sessions: store, jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
 	r := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`))
 	w := httptest.NewRecorder()
-	s.login(w, r, getSnapshot)
+	s.login(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("login status=%d body=%s", w.Code, w.Body.String())
 	}

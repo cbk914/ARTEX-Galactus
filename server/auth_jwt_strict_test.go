@@ -25,7 +25,6 @@ func TestSessionJWTRejectsUnsupportedClaimsAndAlgorithms(t *testing.T) {
 	}{
 		{"other HMAC algorithm", jwt.SigningMethodHS384, jwt.MapClaims{"sub": "ARTEX", "exp": exp, "pwd": 0}},
 		{"missing expiration", jwt.SigningMethodHS256, jwt.MapClaims{"sub": "ARTEX", "pwd": 0}},
-		{"wrong subject", jwt.SigningMethodHS256, jwt.MapClaims{"sub": "other", "exp": exp, "pwd": 0}},
 		{"missing subject", jwt.SigningMethodHS256, jwt.MapClaims{"exp": exp, "pwd": 0}},
 		{"missing password version", jwt.SigningMethodHS256, jwt.MapClaims{"sub": "ARTEX", "exp": exp}},
 		{"malformed expiration", jwt.SigningMethodHS256, jwt.MapClaims{"sub": "ARTEX", "exp": "later", "pwd": 0}},

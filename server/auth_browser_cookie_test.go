@@ -50,11 +50,11 @@ func TestNewSessionsHaveDistinctIdentifiers(t *testing.T) {
 	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef")}
 	key := s.jwtKey
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
-	first, err := s.issueSession(req, 0)
+	first, err := s.issueSession(req, artexUser(t, s), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.issueSession(req, 0)
+	second, err := s.issueSession(req, artexUser(t, s), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,9 +90,6 @@ func TestBrowserLoginIssuesServerCookieWithoutTokenBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	getSnapshot := func(string, string) (string, bool, int64, error) {
-		return string(hash), true, 0, nil
-	}
 	for _, tc := range []struct {
 		name   string
 		url    string
@@ -104,12 +101,14 @@ func TestBrowserLoginIssuesServerCookieWithoutTokenBody(t *testing.T) {
 		{name: "public proxy HTTPS", url: "http://console.example/api/auth/login", origin: "http://console.example", secure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
+			store := newMemSessions()
+			store.users["artex"].PasswordHash = string(hash)
+			s := &Server{sessions: store, jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
 			r := httptest.NewRequest(http.MethodPost, tc.url, strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`))
 			r.Header.Set("Origin", tc.origin)
 			r.Header.Set("X-ARTEX-Browser-Session", "1")
 			w := httptest.NewRecorder()
-			s.login(w, r, getSnapshot)
+			s.login(w, r)
 			if w.Code != http.StatusOK {
 				t.Fatalf("login status=%d body=%s", w.Code, w.Body.String())
 			}
@@ -132,10 +131,12 @@ func TestBrowserLoginIssuesServerCookieWithoutTokenBody(t *testing.T) {
 	}
 
 	// Existing API clients keep their bearer response and receive no browser cookie.
-	s := &Server{sessions: newMemSessions(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
+	store := newMemSessions()
+	store.users["artex"].PasswordHash = string(hash)
+	s := &Server{sessions: store, jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)}
 	r := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`))
 	w := httptest.NewRecorder()
-	s.login(w, r, getSnapshot)
+	s.login(w, r)
 	var body struct {
 		Token string `json:"token"`
 	}

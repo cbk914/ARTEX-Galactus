@@ -158,7 +158,7 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 // because net/smtp's Client hides the underlying connection in unexported
 // fields that callers cannot reach; once handed over, the preset deadline is
 // the only fallback. This also covers blocking during the handshake.
-// Control hooks blockInternalDial, sharing the same guard as the HTTP channels.
+// Control hooks deliveryDialer's checkDeliveryDial, sharing the same guard as the HTTP channels.
 // Without it SMTP would be the gap in the whole SSRF defense: host set to
 // 169.254.169.254 or 127.0.0.1 would connect directly, and when the
 // smtp.NewClient handshake fails it wraps the peer's reply line into the error,
@@ -167,10 +167,10 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 // can also be used to probe ports. The dial phase is the final enforcement
 // point and also covers DNS rebinding.
 func emailDial(ctx context.Context, addr, host string, implicitTLS bool) (*smtp.Client, error) {
-	// netroute carries the connection through Tor in ARTEX_NETWORK_MODE=tor
-	// and still applies blockInternalDial to the address Tor resolved.
-	d := &net.Dialer{Timeout: emailDialTimeout, Control: blockInternalDial}
-	conn, err := netroute.DialContext(d)(ctx, "tcp", addr)
+	// deliveryDialer applies the management-network / private-endpoint guard;
+	// netroute carries the connection through Tor in ARTEX_NETWORK_MODE=tor and
+	// still applies that guard to the address Tor resolved.
+	conn, err := netroute.DialContext(deliveryDialer(addr, emailDialTimeout))(ctx, "tcp", addr)
 	if err == nil && implicitTLS {
 		tc := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
 		hctx, cancel := context.WithTimeout(ctx, emailDialTimeout)

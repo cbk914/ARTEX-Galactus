@@ -407,7 +407,7 @@ func (s *Server) restoreTaskArchive(ctx context.Context, job *pgdb.TaskArchive) 
 	}
 	// Archives made by older versions may still have a worker mounted on the
 	// removed directory. Release it before installing the replacement workspace.
-	if err := s.releaseTaskArchiveSandbox(strconv.FormatInt(job.TaskID, 10)); err != nil {
+	if err := s.releaseTaskSandbox(s.ctx, strconv.FormatInt(job.TaskID, 10)); err != nil {
 		return err
 	}
 	evidenceSnapshots, err := pgdb.ArchiveEvidenceSnapshots(&snapshot)
